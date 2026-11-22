@@ -15,8 +15,11 @@ Python or a terminal.
 - **Every part and every image is checked:** each part is found by its CRC32 and its size is checked, and each finished image must
   match the SHA-256 of the image tested on hardware. Nothing is written for a game unless all four of its images are correct.
 - **Your files are safe:** an image that is already correct is left alone, and a different file with the same name is replaced only
-  if you say so. Images are written to a temporary file, checked, and only then renamed into place, so an interrupted run never
-  leaves a half-written image.
+  if you say so. Each image is written to a temporary file and checked; only when all of a game's temporary files are correct are
+  they renamed into place, one file at a time. A file is therefore never half-written: it is either as it was or the complete
+  verified image. The four files are not replaced as a single transaction, though. If a run is interrupted while it is renaming, some
+  of a game's images may already be new and others not yet; running the plugin again removes any leftover temporary files and
+  completes the rest.
 
 ## Using it
 

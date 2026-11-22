@@ -423,7 +423,9 @@ pub enum WriteError {
 /// 2. every image is written to "<name>.tmp", flushed, read back and checked against its SHA-256;
 /// 3. only when all temporary files are verified is each renamed over its final name (atomic on the same folder), and each final
 ///    file is read back and checked again.
-/// A final file is therefore always either its previous contents or the complete verified image, never a partial one.
+/// A final file is therefore always either its previous contents or the complete verified image, never a partial one. The files
+/// are not replaced as one transaction: an interruption between renames leaves some images new and others as before, and the next
+/// run (remove_stale_tmps, then write_game) completes them.
 /// Returns the names written.
 pub fn write_game(dir: &Path, images: &[(String, Vec<u8>, &'static str)], replace: bool, crash: Crash) -> Result<Vec<String>, WriteError> {
     let mut todo = Vec::new();
