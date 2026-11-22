@@ -21,15 +21,29 @@ Python or a terminal.
   of a game's images may already be new and others not yet; running the plugin again removes any leftover temporary files and
   completes the rest.
 
+## What comes from where
+
+| Files | Supplied by |
+| --- | --- |
+| `ga2u.zip`, `spidman.zip` (your own MAME ROM sets) | **you** |
+| The core, the game entries (`Assets/segas32/mmnbass.System32/*.json`) and the configuration files `ga2u_u1cfg.bin` and `spidman_u1cfg.bin` in `Assets/segas32/common` | **the core's release zip** |
+| The eight ROM images `ga2u_main.bin` ... `spidman_sound.bin` in `Assets/segas32/common` | **this plugin** |
+
+The plugin creates only the eight ROM images. It does not install the core, and it never creates, changes or restores the
+configuration files. If they are missing, the core reports "No File for Configuration ID": merge the core's release zip onto the
+SD card again. When clearing out old images, delete only the eight `.bin` image files, not everything in `Assets/segas32/common`.
+
 ## Using it
 
-1. **Install the core** if you haven't: merge the core's zip onto the SD card (see the core's README).
-2. **Copy your MAME ROM set zips** into `Assets/segas32/common` on the SD card:
+1. **Install the core** if you haven't: merge the core's release zip onto the SD card (see the core's README). This also puts the
+   configuration files in place.
+2. **Copy your own MAME ROM set zips** into `Assets/segas32/common` on the SD card. No ROMs are included with the plugin or the core.
    - `ga2u.zip` and/or `spidman.zip`;
    - a **split** `ga2u` set also needs its parent `ga2.zip`; merged and non-merged sets work as they are.
-3. **Run the plugin:**
-   - **pupdate:** install it from the Plugins menu (or `pupdate plugins --install mmnbass/pocket-plugin-System32`), then run
-     **Sega System 32 ROMs** from the Plugins menu.
+3. **Install and run the plugin:**
+   - **pupdate:** in the **Plugins** menu choose **Browse plugin catalog...** and pick **Sega System 32 ROMs**, or choose
+     **Install from GitHub...** and enter `mmnbass/pocket-plugin-System32` (from the command line:
+     `pupdate plugins --install mmnbass/pocket-plugin-System32`). Then run **Sega System 32 ROMs** from the Plugins menu.
    - **Pocket Sync:** open **Plugins**, choose **Add Plugin**, enter `https://github.com/mmnbass/pocket-plugin-System32`, then run it.
 4. Read the result. For each game it reports one of these:
    - written and verified;
