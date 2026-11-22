@@ -1,0 +1,5 @@
+{
+  "name": "Sega System 32 ROMs",
+  "description": "Builds the ROM images for the Sega System 32 core (mmnbass.System32: Golden Axe: The Revenge of Death Adder, Spider-Man: The Video Game) from your own MAME ROM sets. Put the set zips in Assets/segas32/common on the SD card and run the plugin. It contains no ROM data and uses no network.",
+  "allowed_hosts": []
+}
