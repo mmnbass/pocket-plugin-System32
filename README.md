@@ -87,3 +87,5 @@ S32_BUILD_ROMS=/path/to/build_roms.py cargo test -p system32-roms
 GPL-3.0-or-later (`LICENSE`), like the core. The Rust dependencies compiled into the plugin (`extism-pdk`, `zip`, `flate2`,
 `crc32fast`, `sha2`, `serde`, `serde_json` and theirs, pinned in `Cargo.lock`) are under permissive licences compatible with it: MIT,
 Apache-2.0, BSD-3-Clause and Zlib.
+
+`logo.png` is the core's own menu icon (`icon.bin` of `mmnbass.System32` 0.1.0, an original design), shown by Pocket Sync.
