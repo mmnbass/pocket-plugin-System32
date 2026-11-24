@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (released with v0.1.0, sha256 96e0ef59...). Same games, parts, layouts, CRC32 matching, part checks and
-//! SHA-256 checks of every finished image. No ROM data is contained here: only part names, sizes, CRC32 values and the SHA-256 of
-//! the images that were tested on hardware.
+//! tool `build_roms.py` (the version with the regional sets and SegaSonic, sha256 043e26d4...). Same sets, parts, layouts,
+//! CRC32 matching, part checks and SHA-256 checks of every finished image. No ROM data is contained here: only part names,
+//! sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
 //!
 //! Plain `std` only (no plugin API), so the same code runs in the plugin and in the native tests.
 
@@ -12,27 +12,45 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-/// One step of an image layout, as in build_roms.py: a whole part, or MRA-style interleaving of parts into words of `width` bits.
-/// In a map, the digit at position i from the RIGHT is the part's byte (digit - 1) that goes to output byte i (0 = none).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step {
-    Part(u32),
-    Inter(u32, &'static [(u32, &'static str)]),
+/// The SegaSonic prototype (`sonicp`) is in the table (identical to build_roms.py's) but is NOT built by the plugin while this is
+/// false: it does not yet run on hardware. Its parts are still recognised, so the plugin says that the set is not supported by
+/// this version instead of reporting it as incomplete, and it never writes its files.
+///
+/// To include it: set this to true (the native tests follow this constant), make the e2e harness's sonicp cases (t18b, t19)
+/// expect its four images, and add the set to the README's table.
+pub const INCLUDE_SONICP: bool = false;
+
+/// Whether the plugin builds the set `id` (every set except a gated one).
+pub fn included(id: &str) -> bool {
+    INCLUDE_SONICP || id != "sonicp"
 }
 
-#[derive(Debug)]
+/// One step of an image layout, as in build_roms.py: a whole part; MRA-style interleaving of parts into words of `width` bits (in a
+/// map, the digit at position i from the RIGHT is the part's byte (digit - 1) that goes to output byte i, 0 = none); or `n` bytes
+/// of one value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Part(u32),
+    Inter(u32, Vec<(u32, &'static str)>),
+    Fill(usize, u8),
+}
+
+#[derive(Clone, Debug)]
 pub struct Image {
     pub kind: &'static str,
     pub steps: Vec<Step>,
     pub size: usize,
-    pub sha256: &'static str,
+    /// the SHA-256 of the image tested on hardware; None for a set not yet tested (built from the MAME set definition alone)
+    pub sha256: Option<&'static str>,
 }
 
 #[derive(Debug)]
 pub struct Game {
     pub id: &'static str,
     pub title: &'static str,
-    pub sets: &'static str,
+    pub sets: String,
+    /// build_roms.py's "untested": no image of this set has a hardware-tested SHA-256
+    pub untested: bool,
     /// (crc32, MAME name, size), in build_roms.py's order
     pub parts: Vec<(u32, &'static str, usize)>,
     /// in ORDER
@@ -49,121 +67,291 @@ fn cat(v: Vec<Vec<Step>>) -> Vec<Step> {
     v.into_iter().flatten().collect()
 }
 
-/// The released games, exactly build_roms.py's GAMES table (checked against it by tests/reference_tables.rs).
-pub fn games() -> Vec<Game> {
-    use Step::{Inter, Part};
-    vec![
-        Game {
-            id: "ga2u",
-            title: "Golden Axe: The Revenge of Death Adder (US)",
-            sets: "ga2u (a split set also needs its parent ga2)",
-            parts: vec![
-                (0x87182FEA, "epr-14960a.ic17", 0x20000), (0xAB787CF4, "epr-14957a.ic8", 0x20000),
-                (0x7293D5C3, "epr-15146a.ic18", 0x40000), (0x0DA61782, "epr-15145a.ic9", 0x40000),
-                (0x4781D4CB, "epr-14945.ic36", 0x10000), (0xFD4D4B86, "mpr-14944.ic35", 0x100000),
-                (0x24D40333, "mpr-14943.ic34", 0x100000), (0xA89B0E90, "mpr-14942.ic24", 0x100000),
-                (0x75050D4A, "mpr-14948.ic14", 0x200000), (0xB53E62F4, "mpr-14947.ic5", 0x200000),
-                (0x152C716C, "mpr-14949.ic32", 0x200000), (0xFDB1A534, "mpr-14951.ic30", 0x200000),
-                (0x33BD1C15, "mpr-14953.ic28", 0x200000), (0xE42684AA, "mpr-14955.ic26", 0x200000),
-                (0x15FD0026, "mpr-14950.ic31", 0x200000), (0x96F96613, "mpr-14952.ic29", 0x200000),
-                (0x39B2AC9E, "mpr-14954.ic27", 0x200000), (0x298FCA50, "mpr-14956.ic25", 0x200000),
-            ],
-            images: vec![
-                Image {
-                    kind: "main",
-                    steps: cat(vec![
-                        rep(Part(0x87182FEA), 4),
-                        rep(Part(0xAB787CF4), 4),
-                        rep(Inter(16, &[(0x7293D5C3, "01"), (0x0DA61782, "10")]), 2),
-                    ]),
-                    size: 0x200000,
-                    sha256: "72b2bbc22b3df2d15f9fca9626e0e6cf2c34f79c5a4d15f0718938bedcec2dfa",
-                },
-                Image {
-                    kind: "tiles",
-                    steps: vec![Inter(16, &[(0x75050D4A, "01"), (0xB53E62F4, "10")])],
-                    size: 0x400000,
-                    sha256: "55f80c6e7675826dbb74e470e319672ab46fed98839ad6fd6a2377da8a0242d5",
-                },
-                Image {
-                    kind: "sprites",
-                    steps: vec![
-                        Inter(64, &[(0x152C716C, "00000021"), (0xFDB1A534, "00002100"), (0x33BD1C15, "00210000"), (0xE42684AA, "21000000")]),
-                        Inter(64, &[(0x15FD0026, "00000021"), (0x96F96613, "00002100"), (0x39B2AC9E, "00210000"), (0x298FCA50, "21000000")]),
+fn inter(width: u32, m: &[(u32, &'static str)]) -> Step {
+    Step::Inter(width, m.to_vec())
+}
+
+fn img(kind: &'static str, steps: Vec<Step>, size: usize, sha256: Option<&'static str>) -> Image {
+    Image { kind, steps, size, sha256 }
+}
+
+/// build_roms.py's _clone(): a regional set = the parent's layout with its program ROM parts replaced (`swap` = (parent crc, crc,
+/// MAME name)); its tile, sprite and sound images are the parent's; `main_sha` = the SHA-256 of its main image tested on hardware.
+fn clone(p: &Game, id: &'static str, title: &'static str, swap: &[(u32, u32, &'static str)], main_sha: &'static str) -> Game {
+    let sub = |c: u32| swap.iter().find(|s| s.0 == c).map(|s| s.1).unwrap_or(c);
+    let parts = p
+        .parts
+        .iter()
+        .map(|&(c, n, sz)| match swap.iter().find(|s| s.0 == c) {
+            Some(&(_, nc, nn)) => (nc, nn, sz),
+            None => (c, n, sz),
+        })
+        .collect();
+    let images = p
+        .images
+        .iter()
+        .map(|i| {
+            if i.kind != "main" {
+                return i.clone();
+            }
+            let steps = i
+                .steps
+                .iter()
+                .map(|st| match st {
+                    Step::Part(c) => Step::Part(sub(*c)),
+                    Step::Inter(w, m) => Step::Inter(*w, m.iter().map(|&(c, mm)| (sub(c), mm)).collect()),
+                    Step::Fill(n, b) => Step::Fill(*n, *b),
+                })
+                .collect();
+            Image { kind: i.kind, steps, size: i.size, sha256: Some(main_sha) }
+        })
+        .collect();
+    Game { id, title, sets: format!("{id} (a split set also needs its parent)"), untested: false, parts, images }
+}
+
+/// Every set of build_roms.py's GAMES table, in its order (checked against it by tests/reference.rs), gated ones included.
+pub fn all_games() -> Vec<Game> {
+    use Step::{Fill, Part};
+    let ga2u = Game {
+        id: "ga2u",
+        title: "Golden Axe: The Revenge of Death Adder (US, Rev A)",
+        sets: "ga2u (a split set also needs its parent ga2)".into(),
+        untested: false,
+        parts: vec![
+            (0x87182FEA, "epr-14960a.ic17", 0x20000), (0xAB787CF4, "epr-14957a.ic8", 0x20000),
+            (0x7293D5C3, "epr-15146a.ic18", 0x40000), (0x0DA61782, "epr-15145a.ic9", 0x40000),
+            (0x4781D4CB, "epr-14945.ic36", 0x10000), (0xFD4D4B86, "mpr-14944.ic35", 0x100000),
+            (0x24D40333, "mpr-14943.ic34", 0x100000), (0xA89B0E90, "mpr-14942.ic24", 0x100000),
+            (0x75050D4A, "mpr-14948.ic14", 0x200000), (0xB53E62F4, "mpr-14947.ic5", 0x200000),
+            (0x152C716C, "mpr-14949.ic32", 0x200000), (0xFDB1A534, "mpr-14951.ic30", 0x200000),
+            (0x33BD1C15, "mpr-14953.ic28", 0x200000), (0xE42684AA, "mpr-14955.ic26", 0x200000),
+            (0x15FD0026, "mpr-14950.ic31", 0x200000), (0x96F96613, "mpr-14952.ic29", 0x200000),
+            (0x39B2AC9E, "mpr-14954.ic27", 0x200000), (0x298FCA50, "mpr-14956.ic25", 0x200000),
+        ],
+        images: vec![
+            img(
+                "main",
+                cat(vec![rep(Part(0x87182FEA), 4), rep(Part(0xAB787CF4), 4), rep(inter(16, &[(0x7293D5C3, "01"), (0x0DA61782, "10")]), 2)]),
+                0x200000,
+                Some("72b2bbc22b3df2d15f9fca9626e0e6cf2c34f79c5a4d15f0718938bedcec2dfa"),
+            ),
+            img(
+                "tiles",
+                vec![inter(16, &[(0x75050D4A, "01"), (0xB53E62F4, "10")])],
+                0x400000,
+                Some("55f80c6e7675826dbb74e470e319672ab46fed98839ad6fd6a2377da8a0242d5"),
+            ),
+            img(
+                "sprites",
+                vec![
+                    inter(64, &[(0x152C716C, "00000021"), (0xFDB1A534, "00002100"), (0x33BD1C15, "00210000"), (0xE42684AA, "21000000")]),
+                    inter(64, &[(0x15FD0026, "00000021"), (0x96F96613, "00002100"), (0x39B2AC9E, "00210000"), (0x298FCA50, "21000000")]),
+                ],
+                0x1000000,
+                Some("b21be8a2f47aab2f3a253ea68a96478e5bb43dec8715cd8ce4b3ed52836ca35b"),
+            ),
+            img(
+                "sound",
+                cat(vec![rep(Part(0x4781D4CB), 16), vec![Part(0xFD4D4B86), Part(0x24D40333), Part(0xA89B0E90)]]),
+                0x400000,
+                Some("b19dffa4b9376952df5f10f59f40958fb58a2aa05238438b4933607b634b4268"),
+            ),
+        ],
+    };
+    let spidman = Game {
+        id: "spidman",
+        title: "Spider-Man: The Videogame (World)",
+        sets: "spidman".into(),
+        untested: false,
+        parts: vec![
+            (0xD900219C, "epr-14307.ic13", 0x20000), (0x64379DC6, "epr-14306.ic7", 0x20000),
+            (0x8A746C42, "epr-14281.ic14", 0x20000), (0x3C8148F7, "epr-14280.ic6", 0x20000),
+            (0x25AEFAD6, "epr-14285.ic35", 0x40000), (0x760542D4, "mpr-14284.ic31", 0x80000),
+            (0xC863A91C, "mpr-14283.ic26", 0x80000), (0xEA20979E, "mpr-14282.ic22", 0x80000),
+            (0x490F95A1, "mpr-14291-s.ic38", 0x100000), (0x38570582, "mpr-14289-s.ic29", 0x100000),
+            (0xA144162D, "mpr-14290-s.ic34", 0x100000), (0x3188B636, "mpr-14288-s.ic25", 0x100000),
+            (0xCE59231B, "mpr-14299-h.ic36", 0x100000), (0x2745C84C, "mpr-14298-h.ic32", 0x100000),
+            (0x29CB9450, "mpr-14297-h.ic27", 0x100000), (0x9D8CBD31, "mpr-14296-h.ic23", 0x100000),
+            (0x29591F50, "mpr-14295-h.ic37", 0x100000), (0xFA86B794, "mpr-14294-h.ic33", 0x100000),
+            (0x52899269, "mpr-14293-s.ic28", 0x100000), (0x41F71443, "mpr-14292-s.ic24", 0x100000),
+        ],
+        images: vec![
+            img(
+                "main",
+                cat(vec![rep(Part(0xD900219C), 4), rep(Part(0x64379DC6), 4), rep(inter(16, &[(0x8A746C42, "01"), (0x3C8148F7, "10")]), 4)]),
+                0x200000,
+                Some("a0211f216c7380e6a40580745625eaea06cad2ff033fd7a02704074d719d6db9"),
+            ),
+            img(
+                "tiles",
+                vec![inter(32, &[(0x490F95A1, "0001"), (0x38570582, "0010"), (0xA144162D, "0100"), (0x3188B636, "1000")])],
+                0x400000,
+                Some("768d4fe9e2e57df3912d8950d979a8e74b724f1db38f6bec798993888733f5dd"),
+            ),
+            img(
+                "sprites",
+                vec![inter(
+                    64,
+                    &[
+                        (0xCE59231B, "00000001"), (0x2745C84C, "00000010"), (0x29CB9450, "00000100"), (0x9D8CBD31, "00001000"),
+                        (0x29591F50, "00010000"), (0xFA86B794, "00100000"), (0x52899269, "01000000"), (0x41F71443, "10000000"),
                     ],
-                    size: 0x1000000,
-                    sha256: "b21be8a2f47aab2f3a253ea68a96478e5bb43dec8715cd8ce4b3ed52836ca35b",
-                },
-                Image {
-                    kind: "sound",
-                    steps: cat(vec![
-                        rep(Part(0x4781D4CB), 16),
-                        vec![Part(0xFD4D4B86), Part(0x24D40333), Part(0xA89B0E90)],
-                    ]),
-                    size: 0x400000,
-                    sha256: "b19dffa4b9376952df5f10f59f40958fb58a2aa05238438b4933607b634b4268",
-                },
-            ],
-        },
-        Game {
-            id: "spidman",
-            title: "Spider-Man: The Video Game (World)",
-            sets: "spidman",
-            parts: vec![
-                (0xD900219C, "epr-14307.ic13", 0x20000), (0x64379DC6, "epr-14306.ic7", 0x20000),
-                (0x8A746C42, "epr-14281.ic14", 0x20000), (0x3C8148F7, "epr-14280.ic6", 0x20000),
-                (0x25AEFAD6, "epr-14285.ic35", 0x40000), (0x760542D4, "mpr-14284.ic31", 0x80000),
-                (0xC863A91C, "mpr-14283.ic26", 0x80000), (0xEA20979E, "mpr-14282.ic22", 0x80000),
-                (0x490F95A1, "mpr-14291-s.ic38", 0x100000), (0x38570582, "mpr-14289-s.ic29", 0x100000),
-                (0xA144162D, "mpr-14290-s.ic34", 0x100000), (0x3188B636, "mpr-14288-s.ic25", 0x100000),
-                (0xCE59231B, "mpr-14299-h.ic36", 0x100000), (0x2745C84C, "mpr-14298-h.ic32", 0x100000),
-                (0x29CB9450, "mpr-14297-h.ic27", 0x100000), (0x9D8CBD31, "mpr-14296-h.ic23", 0x100000),
-                (0x29591F50, "mpr-14295-h.ic37", 0x100000), (0xFA86B794, "mpr-14294-h.ic33", 0x100000),
-                (0x52899269, "mpr-14293-s.ic28", 0x100000), (0x41F71443, "mpr-14292-s.ic24", 0x100000),
-            ],
-            images: vec![
-                Image {
-                    kind: "main",
-                    steps: cat(vec![
-                        rep(Part(0xD900219C), 4),
-                        rep(Part(0x64379DC6), 4),
-                        rep(Inter(16, &[(0x8A746C42, "01"), (0x3C8148F7, "10")]), 4),
-                    ]),
-                    size: 0x200000,
-                    sha256: "a0211f216c7380e6a40580745625eaea06cad2ff033fd7a02704074d719d6db9",
-                },
-                Image {
-                    kind: "tiles",
-                    steps: vec![Inter(32, &[(0x490F95A1, "0001"), (0x38570582, "0010"), (0xA144162D, "0100"), (0x3188B636, "1000")])],
-                    size: 0x400000,
-                    sha256: "768d4fe9e2e57df3912d8950d979a8e74b724f1db38f6bec798993888733f5dd",
-                },
-                Image {
-                    kind: "sprites",
-                    steps: vec![Inter(
-                        64,
-                        &[
-                            (0xCE59231B, "00000001"), (0x2745C84C, "00000010"), (0x29CB9450, "00000100"), (0x9D8CBD31, "00001000"),
-                            (0x29591F50, "00010000"), (0xFA86B794, "00100000"), (0x52899269, "01000000"), (0x41F71443, "10000000"),
-                        ],
-                    )],
-                    size: 0x800000,
-                    sha256: "72746d1c815e81fd1d3ab62605fa3250e395cedc1d2647ac3d47a2821ce7adeb",
-                },
-                Image {
-                    kind: "sound",
-                    steps: cat(vec![
-                        rep(Part(0x25AEFAD6), 4),
-                        rep(Part(0x760542D4), 2),
-                        rep(Part(0xC863A91C), 2),
-                        rep(Part(0xEA20979E), 2),
-                    ]),
-                    size: 0x400000,
-                    sha256: "e9ab7793764fad5fa03a17b7801a2cd415b516cb6ad4db0f91df1e2c048536dc",
-                },
-            ],
-        },
-    ]
+                )],
+                0x800000,
+                Some("72746d1c815e81fd1d3ab62605fa3250e395cedc1d2647ac3d47a2821ce7adeb"),
+            ),
+            img(
+                "sound",
+                cat(vec![rep(Part(0x25AEFAD6), 4), rep(Part(0x760542D4), 2), rep(Part(0xC863A91C), 2), rep(Part(0xEA20979E), 2)]),
+                0x400000,
+                Some("e9ab7793764fad5fa03a17b7801a2cd415b516cb6ad4db0f91df1e2c048536dc"),
+            ),
+        ],
+    };
+    let sonic = Game {
+        id: "sonic",
+        title: "SegaSonic The Hedgehog (Japan, rev. C)",
+        sets: "sonic".into(),
+        untested: false,
+        parts: vec![
+            (0x25E3C27E, "epr-15787c.ic17", 0x20000), (0xEFE9524C, "epr-15786c.ic8", 0x20000),
+            (0x65B06C25, "epr-15781c.ic18", 0x40000), (0x2DB66FD2, "epr-15780c.ic9", 0x40000),
+            (0x0FE7422E, "epr-15785.ic36", 0x40000), (0x42F06714, "mpr-15784.ic35", 0x100000),
+            (0xE4220EEA, "mpr-15783.ic34", 0x100000), (0xCF56B5A0, "mpr-15782.ic33", 0x100000),
+            (0x4378F12B, "mpr-15789.ic14", 0x100000), (0xA6ED5D7A, "mpr-15788.ic5", 0x100000),
+            (0xC69D51B1, "mpr-15790.ic32", 0x200000), (0x1006BB67, "mpr-15792.ic30", 0x200000),
+            (0x8672B480, "mpr-15794.ic28", 0x200000), (0x95B8011C, "mpr-15796.ic26", 0x200000),
+            (0x42217066, "mpr-15791.ic31", 0x100000), (0x75BAFE55, "mpr-15793.ic29", 0x100000),
+            (0x7F3DAD30, "mpr-15795.ic27", 0x100000), (0x013C6CAB, "mpr-15797.ic25", 0x100000),
+        ],
+        images: vec![
+            img(
+                "main",
+                cat(vec![rep(Part(0x25E3C27E), 4), rep(Part(0xEFE9524C), 4), rep(inter(16, &[(0x65B06C25, "01"), (0x2DB66FD2, "10")]), 2)]),
+                0x200000,
+                Some("80de6ab3f66e400f207d2cf120b364ae9b9469eead3c774e674b71861498ff60"),
+            ),
+            img(
+                "tiles",
+                vec![inter(16, &[(0x4378F12B, "01"), (0xA6ED5D7A, "10")]), Fill(0x200000, 0xFF)],
+                0x400000,
+                Some("2c743d749f47298014b66ad755f2a07acd07c2789f8cb1b61b65655ed1fab9ef"),
+            ),
+            img(
+                "sprites",
+                vec![
+                    inter(64, &[(0xC69D51B1, "00000021"), (0x1006BB67, "00002100"), (0x8672B480, "00210000"), (0x95B8011C, "21000000")]),
+                    inter(64, &[(0x42217066, "00000021"), (0x75BAFE55, "00002100"), (0x7F3DAD30, "00210000"), (0x013C6CAB, "21000000")]),
+                    Fill(0x400000, 0xFF),
+                ],
+                0x1000000,
+                Some("c98f4d6afb292919f7fcbac1682829a19a6c40ebd4219e620c6db713348cda4d"),
+            ),
+            img(
+                "sound",
+                cat(vec![rep(Part(0x0FE7422E), 4), vec![Part(0x42F06714), Part(0xE4220EEA), Part(0xCF56B5A0)]]),
+                0x400000,
+                Some("1c38973d757e0c1a1cc1efeef5a3fb366bd5b52f5e87c27b204cafbd4586d982"),
+            ),
+        ],
+    };
+    // The prototype (gated by INCLUDE_SONICP): every ROM but one differs; tile and sprite ROMs are byte-wide, 2 MB of tiles (the
+    // image's upper half is filled FF, as in the retail set) and 8 MB of sprites. Not yet tested on hardware: no SHA-256.
+    let sonicp = Game {
+        id: "sonicp",
+        title: "SegaSonic The Hedgehog (Japan, prototype)",
+        sets: "sonicp".into(),
+        untested: true,
+        parts: vec![
+            (0xDA05DCBB, "sonpg0.bin", 0x20000), (0xC57DC5C5, "sonpg1.bin", 0x20000),
+            (0xA7DA7546, "sonpd0.bin", 0x40000), (0xC30E4C70, "sonpd1.bin", 0x40000),
+            (0x569C8D4B, "sonsnd0.bin", 0x40000), (0xF4FA5A21, "sonsnd1.bin", 0x100000),
+            (0xE1BD45A5, "sonsnd2.bin", 0x100000), (0xCF56B5A0, "sonsnd3.bin", 0x100000),
+            (0x445E31B9, "sonscl0.bin", 0x80000), (0x3D234181, "sonscl1.bin", 0x80000),
+            (0xA5DE28B2, "sonscl2.bin", 0x80000), (0x7CE7554B, "sonscl3.bin", 0x80000),
+            (0xCEEA18E3, "sonobj0.bin", 0x100000), (0x6BBC226B, "sonobj1.bin", 0x100000),
+            (0xFCD5EF0E, "sonobj2.bin", 0x100000), (0xB99B42AB, "sonobj3.bin", 0x100000),
+            (0xC7EC1456, "sonobj4.bin", 0x100000), (0xBD5DA27F, "sonobj5.bin", 0x100000),
+            (0x313C92D1, "sonobj6.bin", 0x100000), (0x3784C507, "sonobj7.bin", 0x100000),
+        ],
+        images: vec![
+            img(
+                "main",
+                cat(vec![rep(Part(0xDA05DCBB), 4), rep(Part(0xC57DC5C5), 4), rep(inter(16, &[(0xA7DA7546, "01"), (0xC30E4C70, "10")]), 2)]),
+                0x200000,
+                None,
+            ),
+            img(
+                "tiles",
+                vec![inter(32, &[(0x445E31B9, "0001"), (0xA5DE28B2, "0010"), (0x3D234181, "0100"), (0x7CE7554B, "1000")]), Fill(0x200000, 0xFF)],
+                0x400000,
+                None,
+            ),
+            img(
+                "sprites",
+                vec![inter(
+                    64,
+                    &[
+                        (0xCEEA18E3, "00000001"), (0x6BBC226B, "00000010"), (0xFCD5EF0E, "00000100"), (0xB99B42AB, "00001000"),
+                        (0xC7EC1456, "00010000"), (0xBD5DA27F, "00100000"), (0x313C92D1, "01000000"), (0x3784C507, "10000000"),
+                    ],
+                )],
+                0x800000,
+                None,
+            ),
+            img("sound", cat(vec![rep(Part(0x569C8D4B), 4), vec![Part(0xF4FA5A21), Part(0xE1BD45A5), Part(0xCF56B5A0)]]), 0x400000, None),
+        ],
+    };
+    let ga2 = clone(
+        &ga2u,
+        "ga2",
+        "Golden Axe: The Revenge of Death Adder (World, Rev B)",
+        &[
+            (0x87182FEA, 0xD9CD8885, "epr-14961b.ic17"), (0xAB787CF4, 0x0BE324A3, "epr-14958b.ic8"),
+            (0x7293D5C3, 0xC477A9FD, "epr-15148b.ic18"), (0x0DA61782, 0x1BB676EA, "epr-15147b.ic9"),
+        ],
+        "871d43dff2276de15b920452c37fd87312dbe285e3d6db7c15a340593e39c2e9",
+    );
+    let ga2j = clone(
+        &ga2u,
+        "ga2j",
+        "Golden Axe: The Revenge of Death Adder (Japan)",
+        &[
+            (0x87182FEA, 0xF1929177, "epr-14959.ic17"), (0xAB787CF4, 0xEACAFE94, "epr-14946.ic8"),
+            (0x7293D5C3, 0x0FFB8203, "epr-14941.ic18"), (0x0DA61782, 0x3B5B3084, "epr-14940.ic9"),
+        ],
+        "48dc1f01b28b3c79fad8c3c2c011777217804a19292cf59650484076ea6438c2",
+    );
+    let spidmanu = clone(
+        &spidman,
+        "spidmanu",
+        "Spider-Man: The Videogame (US, Rev A)",
+        &[(0xD900219C, 0x7F1BD28F, "epr-14303a.ic13"), (0x64379DC6, 0xD954C40A, "epr-14302a.ic7")],
+        "eff4e531e2b8ac02a9299710ddcc9efd81c1984ae5abae319316f842b7c7d874",
+    );
+    let spidmanj = clone(
+        &spidman,
+        "spidmanj",
+        "Spider-Man: The Videogame (Japan)",
+        &[(0xD900219C, 0x403CCDC9, "epr-14287.ic13"), (0x64379DC6, 0x5C2B4E2C, "epr-14286.ic7")],
+        "1e891489743ce5613ee3d9347656a369d32082f538b25e314b774d599f216385",
+    );
+    vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj]
+}
+
+/// The sets the plugin builds: all_games() without the gated ones (see INCLUDE_SONICP).
+pub fn games() -> Vec<Game> {
+    all_games().into_iter().filter(|g| included(g.id)).collect()
+}
+
+/// build_roms.py's "own" parts of a set: those no other set of the whole table (gated sets included) uses. A set none of whose own
+/// parts was supplied is skipped quietly (the user gave at most parts it shares with another set).
+pub fn own_parts(g: &Game, all: &[Game]) -> Vec<u32> {
+    g.parts
+        .iter()
+        .map(|p| p.0)
+        .filter(|c| !all.iter().any(|o| o.id != g.id && o.parts.iter().any(|q| q.0 == *c)))
+        .collect()
 }
 
 pub fn sha256_hex(b: &[u8]) -> String {
@@ -302,14 +490,16 @@ pub fn assemble(img: &Image, found: &HashMap<u32, Found>) -> Result<Vec<u8>, Str
                 }
                 b.extend_from_slice(&interleave(*width, &parts)?);
             }
+            Step::Fill(n, v) => b.resize(b.len() + n, *v),
         }
     }
     Ok(b)
 }
 
 pub struct Built {
-    /// (file name, bytes, expected sha256), in ORDER; None if anything is missing or wrong
-    pub images: Option<Vec<(String, Vec<u8>, &'static str)>>,
+    /// (file name, bytes, expected sha256), in ORDER; None if anything is missing or wrong. The expected SHA-256 is the
+    /// hardware-tested one, or for an untested set the SHA-256 of the image just built (which every write is then checked against).
+    pub images: Option<Vec<(String, Vec<u8>, String)>>,
     pub missing: Vec<String>,
     pub wrong: Vec<String>,
     /// parts present (by CRC)
@@ -346,10 +536,10 @@ pub fn build(g: &Game, found: &HashMap<u32, Found>) -> Built {
             }
         };
         let sha = sha256_hex(&b);
-        if b.len() != img.size || sha != img.sha256 {
+        if b.len() != img.size || img.sha256.is_some_and(|t| t != sha) {
             wrong.push(format!("  {}_{}.bin: the finished image does not match the tested image (sha256 {sha})", g.id, img.kind));
         }
-        imgs.push((format!("{}_{}.bin", g.id, img.kind), b, img.sha256));
+        imgs.push((format!("{}_{}.bin", g.id, img.kind), b, sha));
     }
     Built { images: if wrong.is_empty() { Some(imgs) } else { None }, missing, wrong, have }
 }
@@ -427,16 +617,16 @@ pub enum WriteError {
 /// are not replaced as one transaction: an interruption between renames leaves some images new and others as before, and the next
 /// run (remove_stale_tmps, then write_game) completes them.
 /// Returns the names written.
-pub fn write_game(dir: &Path, images: &[(String, Vec<u8>, &'static str)], replace: bool, crash: Crash) -> Result<Vec<String>, WriteError> {
+pub fn write_game(dir: &Path, images: &[(String, Vec<u8>, String)], replace: bool, crash: Crash) -> Result<Vec<String>, WriteError> {
     let mut todo = Vec::new();
     let mut clash = Vec::new();
     for (name, data, sha) in images {
         match state(dir, name, sha) {
             Ok(State::Identical) => {}
-            Ok(State::Absent) => todo.push((name, data, *sha)),
+            Ok(State::Absent) => todo.push((name, data, sha.as_str())),
             Ok(State::Different) => {
                 clash.push(name.clone());
-                todo.push((name, data, *sha));
+                todo.push((name, data, sha.as_str()));
             }
             Err(e) => return Err(WriteError::Failed { message: format!("{name}: {e}"), written: vec![] }),
         }

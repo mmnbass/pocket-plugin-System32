@@ -1,6 +1,6 @@
 [package]
 name = "system32-roms"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Pocket Sync / pupdate plugin: builds the ROM images of the mmnbass.System32 core from the user's own MAME ROM sets"

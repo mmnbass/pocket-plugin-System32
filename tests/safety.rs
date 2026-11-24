@@ -12,13 +12,13 @@ use std::path::Path;
 
 const NAMES: [&str; 4] = ["ga2u_main.bin", "ga2u_tiles.bin", "ga2u_sprites.bin", "ga2u_sound.bin"];
 
-fn images(seed: u64) -> Vec<(String, Vec<u8>, &'static str)> {
+fn images(seed: u64) -> Vec<(String, Vec<u8>, String)> {
     NAMES
         .iter()
         .enumerate()
         .map(|(i, n)| {
             let d = common::bytes(seed * 10 + i as u64, 4096 + i * 1000);
-            let sha: &'static str = Box::leak(rom::sha256_hex(&d).into_boxed_str());
+            let sha = rom::sha256_hex(&d);
             (n.to_string(), d, sha)
         })
         .collect()
@@ -144,8 +144,8 @@ fn non_file_targets_and_links_are_never_touched() {
     fs::create_dir(d.join("ga2u_main.bin")).unwrap();
     symlink(outside.join("precious.bin"), d.join("ga2u_tiles.bin")).unwrap();
     let imgs = images(5);
-    assert!(rom::state(&d, "ga2u_main.bin", imgs[0].2).is_err());
-    assert!(rom::state(&d, "ga2u_tiles.bin", imgs[1].2).is_err());
+    assert!(rom::state(&d, "ga2u_main.bin", &imgs[0].2).is_err());
+    assert!(rom::state(&d, "ga2u_tiles.bin", &imgs[1].2).is_err());
     assert!(matches!(rom::write_game(&d, &imgs, true, Crash::None), Err(WriteError::Failed { .. })));
     assert!(d.join("ga2u_main.bin").is_dir());
     assert!(fs::symlink_metadata(d.join("ga2u_tiles.bin")).unwrap().file_type().is_symlink());
@@ -262,4 +262,117 @@ fn flow_removes_only_its_own_stale_temporary_files() {
     assert!(log.contains("Removed spidman_tiles.bin.tmp"), "{log}");
     before.remove(&format!("{COMMON}/spidman_tiles.bin.tmp"));
     assert_eq!(tree(&root), before);
+}
+
+/// A zip of synthetic parts (pseudo-random bytes whose CRC32 is forged to the table's): no ROM data.
+fn synthetic_zip(path: &Path, parts: &[(u32, &str, usize)], seed: u64) {
+    let data: Vec<(String, Vec<u8>)> =
+        parts.iter().enumerate().map(|(i, &(crc, name, size))| (name.to_string(), common::part(seed + i as u64, size, crc))).collect();
+    let entries: Vec<(&str, &[u8])> = data.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    stored_zip(path, &entries);
+}
+
+fn game(id: &str) -> rom::Game {
+    rom::all_games().into_iter().find(|g| g.id == id).unwrap()
+}
+
+#[test]
+fn a_set_without_any_of_its_own_parts_is_skipped_quietly() {
+    // only parts that ga2u, ga2 and ga2j share: none of the three is named, nothing is written
+    let root = fake_card();
+    let ga2 = game("ga2");
+    let shared: Vec<_> = ga2.parts.iter().copied().filter(|p| p.0 == 0x75050D4A || p.0 == 0x4781D4CB).collect();
+    synthetic_zip(&root.join(COMMON).join("shared.zip"), &shared, 100);
+    let before = tree(&root);
+    let (r, log) = run(&root);
+    assert_eq!(r, Reply::Exit);
+    assert!(log.contains("No game built") && !log.contains("NOT built"), "{log}");
+    assert_eq!(tree(&root), before);
+    // one of ga2's own parts as well: ga2 alone is reported (3 of 18 found), its siblings stay quiet
+    let own: Vec<_> = ga2.parts.iter().copied().filter(|p| p.0 == 0xD9CD8885).collect();
+    synthetic_zip(&root.join(COMMON).join("own.zip"), &own, 200);
+    let before = tree(&root);
+    let (_, log) = run(&root);
+    assert!(log.contains("Golden Axe: The Revenge of Death Adder (World, Rev B): NOT built (3 of 18 parts found"), "{log}");
+    assert!(!log.contains("epr-14961b") && log.contains("epr-14958b.ic8"), "missing own parts listed by name: {log}");
+    assert!(!log.contains("(US, Rev A)") && !log.contains("(Japan)") && !log.contains("No game built"), "{log}");
+    assert_eq!(tree(&root), before);
+}
+
+/// The prototype gate (rom::INCLUDE_SONICP). Gated: a complete sonicp set is named as not supported, nothing is written, and the
+/// retail sonic set (which shares one part with it) is not reported. Included: its four images are written and checked against the
+/// SHA-256 of the images just built (no hardware-tested hash exists), with a note. Either way the builder's sonicp images equal
+/// build_roms.py's for the same parts.
+#[test]
+fn prototype_gate() {
+    let root = fake_card();
+    let sp = game("sonicp");
+    let z = root.join(COMMON).join("sonicp.zip");
+    synthetic_zip(&z, &sp.parts, 300);
+    let before = tree(&root);
+    let (r, log) = run(&root);
+    assert_eq!(r, Reply::Exit);
+    assert!(!log.contains("rev. C") && !log.contains("NOT built"), "{log}");
+    let names: Vec<String> = rom::ORDER.iter().map(|k| format!("sonicp_{k}.bin")).collect();
+    if rom::INCLUDE_SONICP {
+        assert!(log.contains("note: sonicp is built from the MAME set definition") && log.contains("written and verified"), "{log}");
+        let changed: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        let after = tree(&root);
+        for k in after.keys().chain(before.keys()) {
+            let ok = before.get(k) == after.get(k) || changed.iter().any(|n| k == &format!("{COMMON}/{n}"));
+            assert!(ok, "unexpected change: {k}");
+        }
+    } else {
+        assert!(log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported by this version of the plugin"), "{log}");
+        assert!(!log.contains("written and verified") && !log.contains("No game built"), "{log}");
+        assert_eq!(tree(&root), before, "nothing is written for a gated set");
+    }
+    // the builder itself, against build_roms.py on the same zip
+    let found = rom::scan(&root.join(COMMON), &["sonicp.zip".into()], &sp.parts.iter().map(|p| p.0).collect(), &mut |_| {});
+    let b = rom::build(&sp, &found);
+    let imgs = b.images.expect("sonicp builds from the definition alone");
+    let py = common::workdir("py-sonicp");
+    let out = std::process::Command::new("python3").arg("-I").arg(common::build_roms_py()).arg("--out").arg(&py).arg(&z).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    for (n, d, sha) in &imgs {
+        assert_eq!(&rom::sha256_hex(d), sha);
+        assert!(fs::read(py.join(n)).unwrap() == *d, "{n} differs from build_roms.py's");
+    }
+    if rom::INCLUDE_SONICP {
+        for (n, d, _) in &imgs {
+            assert!(fs::read(root.join(COMMON).join(n)).unwrap() == *d, "{n}");
+        }
+    }
+    fs::remove_dir_all(&py).unwrap();
+}
+
+/// The image checks after assembly: parts with the right CRC32 and size but other contents (synthetic, forged CRCs) make images
+/// that do not match the hardware-tested SHA-256, and the set is refused; an untested set (no SHA-256) is still refused when an
+/// image has the wrong length.
+#[test]
+fn finished_images_are_checked_against_the_tested_sha256_and_length() {
+    use plugin::rom::{Found, Game, Image, Step};
+    use std::collections::HashMap;
+    let g = game("ga2u");
+    let found: HashMap<u32, Found> =
+        g.parts.iter().enumerate().map(|(i, &(crc, _, size))| (crc, Found { data: common::part(400 + i as u64, size, crc), source: "x".into() })).collect();
+    let b = rom::build(&g, &found);
+    assert!(b.images.is_none() && b.missing.is_empty() && b.have == g.parts.len());
+    assert_eq!(b.wrong.len(), 4, "{:?}", b.wrong);
+    assert!(b.wrong.iter().all(|w| w.contains("does not match the tested image")), "{:?}", b.wrong);
+    let odd = Game {
+        id: "odd",
+        title: "odd",
+        sets: "odd".into(),
+        untested: true,
+        parts: vec![(0x12345678, "p", 16)],
+        images: vec![Image { kind: "main", steps: vec![Step::Part(0x12345678), Step::Fill(3, 0)], size: 16, sha256: None }],
+    };
+    let found: HashMap<u32, Found> = [(0x12345678, Found { data: common::part(9, 16, 0x12345678), source: "x".into() })].into();
+    let b = rom::build(&odd, &found);
+    assert!(b.images.is_none() && b.wrong.len() == 1 && b.wrong[0].contains("odd_main.bin"), "{:?}", b.wrong);
+    let ok = Game { images: vec![Image { kind: "main", steps: vec![Step::Part(0x12345678)], size: 16, sha256: None }], ..odd };
+    let b = rom::build(&ok, &found);
+    let imgs = b.images.expect("an untested image of the right length is accepted");
+    assert_eq!(imgs[0].2, rom::sha256_hex(&imgs[0].1));
 }

@@ -6,7 +6,8 @@
 //!
 //!     cargo run -p e2e --release -- <plugin.wasm> <config.json>
 //!
-//! config.json (private, never committed): {"build_roms": path, "ga2u_zip": path, "spidman_zip": path, "refs": {image name: path}}
+//! config.json (private, never committed): {"build_roms": path, "ga2u_zip": path, "spidman_zip": path,
+//! "zips": {MAME set: path of its zip}, "refs": {image name: path of the expected image}}
 //! Work files go under target/e2e-work and are deleted at the end. No ROM data is written anywhere else.
 
 use extism::{host_fn, Manifest, PluginBuilder, UserData, Wasm, PTR};
@@ -171,6 +172,18 @@ fn only_changed(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec
     }
 }
 
+fn crc32(b: &[u8]) -> u32 {
+    // the same CRC-32 (IEEE) the zip format uses, bit by bit (the harness has no crc crate of its own)
+    let mut c = !0u32;
+    for &x in b {
+        c ^= x as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
 fn read_zip(p: &Path) -> Vec<(String, Vec<u8>)> {
     let mut z = zip::ZipArchive::new(fs::File::open(p).unwrap()).unwrap();
     (0..z.len())
@@ -203,6 +216,14 @@ fn put(card: &Path, zips: &[&Path]) -> Vec<PathBuf> {
         })
         .collect()
 }
+
+/// The four image names of each set.
+fn names_of(sets: &[&str]) -> Vec<String> {
+    sets.iter().flat_map(|s| ["main", "tiles", "sprites", "sound"].iter().map(move |k| format!("{s}_{k}.bin"))).collect()
+}
+
+/// Every image name any set of build_roms.py could write (gated sets included).
+const ALL_SETS: [&str; 8] = ["ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj"];
 
 fn choice(r: &Run) -> bool {
     r.messages.first().map(|m| m.get("Choice").is_some()).unwrap_or(false)
@@ -251,6 +272,152 @@ fn main() {
                 &r2.log,
             );
         }
+    }
+
+    // 16-24: every supplied set alone, then all together, then a second run; and the prototype gate
+    let zmap: BTreeMap<String, PathBuf> =
+        cfg["zips"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), PathBuf::from(v.as_str().unwrap()))).collect()).unwrap_or_default();
+    let every: Vec<String> = names_of(&ALL_SETS);
+    let mut cases: Vec<(String, Vec<PathBuf>, Vec<&str>)> = vec![];
+    for (set, builds) in [
+        ("ga2", vec!["ga2"]),
+        ("ga2j", vec!["ga2j"]),
+        ("spidmanu", vec!["spidmanu"]),
+        ("spidmanj", vec!["spidman", "spidmanj"]), // this spidmanj.zip also holds its parent's program parts
+        ("sonic", vec!["sonic"]),
+    ] {
+        match zmap.get(set) {
+            Some(z) => cases.push((format!("t16-{set}"), vec![z.clone()], builds)),
+            None => println!("SKIP t16-{set}: no {set} zip in the config"),
+        }
+    }
+    let included: Vec<&str> = ["ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj"].into_iter().filter(|s| zmap.contains_key(*s)).collect();
+    cases.push(("t17-all".into(), zmap.values().cloned().collect(), included.clone()));
+    for (tag, zips, sets) in &cases {
+        let card = c.card(tag);
+        let zrefs: Vec<&Path> = zips.iter().map(|z| z.as_path()).collect();
+        let placed = put(&card, &zrefs);
+        let before = tree(&card);
+        let r = c.run(&card, &[]);
+        let d = card.join(COMMON);
+        let names = names_of(sets);
+        let nr: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        let others: Vec<&String> = every.iter().filter(|n| !names.contains(n)).collect();
+        let ok = !choice(&r)
+            && c.not_ref(&d, &nr).is_empty()
+            && only_changed(&before, &tree(&card), &nr).is_ok()
+            && others.iter().all(|n| !d.join(n).exists())
+            && r.log.matches("written and verified").count() == sets.len();
+        c.check(&format!("{tag}: {} zip(s) -> {} == expected images, no other image, nothing else changed ({:.1} s)", zips.len(), sets.join(" + "), r.secs), ok, &r.log);
+        let py = c.python_same(&placed, &d, &nr);
+        c.check(&format!("{tag}: byte-identical to build_roms.py on the same zips"), py.is_ok(), &py.err().unwrap_or_default());
+        if tag == "t17-all" {
+            let before = tree(&card);
+            let r2 = c.run(&card, &[]);
+            c.check(
+                &format!("t18: second run with every set -> {} x 'already installed and verified', no question, nothing changed", sets.len()),
+                !choice(&r2) && r2.log.matches("already installed and verified").count() == sets.len() && tree(&card) == before,
+                &r2.log,
+            );
+            let gated = zmap.contains_key("sonicp");
+            c.check(
+                "t18b: with every set, the prototype is named as not supported and none of its files is written",
+                !gated || (r.log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported") && !d.join("sonicp_main.bin").exists()),
+                &r.log,
+            );
+        }
+    }
+    match zmap.get("sonicp") {
+        Some(z) => {
+            // gated (rom::INCLUDE_SONICP = false): named as not supported, the card unchanged, sonic (one shared part) not reported
+            let card = c.card("t19");
+            put(&card, &[z.as_path()]);
+            let before = tree(&card);
+            let r = c.run(&card, &[]);
+            c.check(
+                "t19: sonicp.zip (prototype, gated) -> 'not supported by this version', nothing written, sonic not reported",
+                r.log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported by this version of the plugin")
+                    && !r.log.contains("rev. C")
+                    && !r.log.contains("written and verified")
+                    && tree(&card) == before,
+                &r.log,
+            );
+        }
+        None => println!("SKIP t19: no sonicp zip in the config"),
+    }
+    // split regional sets with their parents, and a merged ga2.zip holding both clones
+    let rewrite = |src: &Path, keep: &dyn Fn(u32) -> bool, prefix: &str, out: &Path| -> PathBuf {
+        let mut z = zip::ZipArchive::new(fs::File::open(src).unwrap()).unwrap();
+        let mut e = vec![];
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            if keep(f.crc32()) {
+                let mut b = vec![];
+                f.read_to_end(&mut b).unwrap();
+                e.push((format!("{prefix}{}", f.name()), b));
+            }
+        }
+        write_zip(out, &e)
+    };
+    let ga2j_own = [0xF1929177u32, 0xEACAFE94, 0x0FFB8203, 0x3B5B3084];
+    let ga2u_own = [0x87182FEAu32, 0xAB787CF4, 0x7293D5C3, 0x0DA61782];
+    let spu_own = [0x7F1BD28Fu32, 0xD954C40A];
+    if let (Some(ga2z), Some(ga2jz)) = (zmap.get("ga2"), zmap.get("ga2j")) {
+        let sd = work.join("split2");
+        fs::create_dir_all(&sd).unwrap();
+        let split_j = rewrite(ga2jz, &|c| ga2j_own.contains(&c), "", &sd.join("ga2j.zip"));
+        let card = c.card("t20a");
+        put(&card, &[&split_j]);
+        let before = tree(&card);
+        let r = c.run(&card, &[]);
+        c.check(
+            "t20a: split ga2j.zip alone -> ga2j NOT built, its missing parts listed, ga2 and ga2u not reported, nothing written",
+            r.log.contains("(Japan): NOT built (4 of 18") && r.log.contains("mpr-14949") && !r.log.contains("(US, Rev A)") && !r.log.contains("(World, Rev B)") && tree(&card) == before,
+            &r.log,
+        );
+        let card = c.card("t20b");
+        let placed = put(&card, &[&split_j, ga2z.as_path()]);
+        let r = c.run(&card, &[]);
+        let d = card.join(COMMON);
+        let names = names_of(&["ga2", "ga2j"]);
+        let nr: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        c.check("t20b: split ga2j.zip + parent ga2.zip -> ga2 and ga2j == expected images", c.not_ref(&d, &nr).is_empty() && !d.join("ga2u_main.bin").exists(), &r.log);
+        let py = c.python_same(&placed, &d, &nr);
+        c.check("t20b: byte-identical to build_roms.py", py.is_ok(), &py.err().unwrap_or_default());
+        // merged: the parent ga2 at the top, the clones' own parts in ga2u/ and ga2j/
+        let md = work.join("merged2");
+        fs::create_dir_all(&md).unwrap();
+        let mut e = read_zip(ga2z);
+        e.extend(read_zip(&ga2u).into_iter().filter(|(_, b)| ga2u_own.contains(&crc32(b))).map(|(n, b)| (format!("ga2u/{n}"), b)));
+        e.extend(read_zip(ga2jz).into_iter().filter(|(_, b)| ga2j_own.contains(&crc32(b))).map(|(n, b)| (format!("ga2j/{n}"), b)));
+        let merged = write_zip(&md.join("ga2.zip"), &e);
+        let card = c.card("t21");
+        let placed = put(&card, &[&merged]);
+        let r = c.run(&card, &[]);
+        let d = card.join(COMMON);
+        let names = names_of(&["ga2u", "ga2", "ga2j"]);
+        let nr: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        c.check("t21: merged ga2.zip (ga2u/ and ga2j/ inside) -> ga2, ga2u, ga2j == expected images", c.not_ref(&d, &nr).is_empty(), &r.log);
+        let py = c.python_same(&placed, &d, &nr);
+        c.check("t21: byte-identical to build_roms.py", py.is_ok(), &py.err().unwrap_or_default());
+    } else {
+        println!("SKIP t20-t21: ga2 / ga2j zips not in the config");
+    }
+    if let Some(spuz) = zmap.get("spidmanu") {
+        let sd = work.join("split3");
+        fs::create_dir_all(&sd).unwrap();
+        let split_u = rewrite(spuz, &|c| spu_own.contains(&c), "", &sd.join("spidmanu.zip"));
+        let card = c.card("t22");
+        let placed = put(&card, &[&split_u, spid.as_path()]);
+        let r = c.run(&card, &[]);
+        let d = card.join(COMMON);
+        let names = names_of(&["spidman", "spidmanu"]);
+        let nr: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+        c.check("t22: split spidmanu.zip + parent spidman.zip -> spidman and spidmanu == expected images", c.not_ref(&d, &nr).is_empty(), &r.log);
+        let py = c.python_same(&placed, &d, &nr);
+        c.check("t22: byte-identical to build_roms.py", py.is_ok(), &py.err().unwrap_or_default());
+    } else {
+        println!("SKIP t22: no spidmanu zip in the config");
     }
 
     // 4-6: split and merged sets made from the user's non-merged ga2u.zip (as in build_roms.py's private test)

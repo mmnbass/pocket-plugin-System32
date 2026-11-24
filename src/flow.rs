@@ -21,14 +21,22 @@ pub enum Reply {
 
 pub struct Pending {
     pub dir: PathBuf,
-    pub games: Vec<(String, Vec<(String, Vec<u8>, &'static str)>)>,
+    pub games: Vec<(String, Vec<(String, Vec<u8>, String)>)>,
+}
+
+/// The MAME names of the sets the plugin builds, sorted (as build_roms.py lists them).
+fn set_names() -> String {
+    let mut ids: Vec<&str> = rom::games().iter().map(|g| g.id).collect();
+    ids.sort();
+    ids.join(", ")
 }
 
 fn help() -> String {
     format!(
-        "How to use: copy your MAME ROM set zips into {COMMON} on the SD card (ga2u.zip for Golden Axe: The Revenge of Death \
-         Adder, spidman.zip for Spider-Man: The Video Game; a split ga2u set also needs its parent ga2.zip; merged and non-merged \
-         sets work too), then run this plugin again. ROMs are not included with the core or this plugin."
+        "How to use: copy your MAME ROM set zips into {COMMON} on the SD card (Golden Axe: The Revenge of Death Adder: ga2, ga2u or \
+         ga2j; Spider-Man: The Videogame: spidman, spidmanu or spidmanj; SegaSonic The Hedgehog: sonic; a split regional set also \
+         needs its parent zip, ga2.zip or spidman.zip; merged and non-merged sets work too), then run this plugin again. ROMs are \
+         not included with the core or this plugin."
     )
 }
 
@@ -79,17 +87,26 @@ pub fn start(root: &Path, crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pe
         return (None, Reply::Exit);
     }
     out(&format!("Reading {} zip file(s) in {COMMON}: {}", zips.len(), zips.join(", ")));
-    let games = rom::games();
-    let wanted: HashSet<u32> = games.iter().flat_map(|g| g.parts.iter().map(|p| p.0)).collect();
+    // The whole table, gated sets included: their parts are recognised (so a gated set is named, not reported as incomplete) and
+    // each set's own parts are those of build_roms.py.
+    let all = rom::all_games();
+    let wanted: HashSet<u32> = all.iter().flat_map(|g| g.parts.iter().map(|p| p.0)).collect();
     let found = rom::scan(&dir, &zips, &wanted, &mut |w| out(&w));
     let (mut built_any, mut seen_any, mut pending) = (false, false, Vec::new());
-    for g in &games {
-        let b = rom::build(g, &found);
-        if b.have > 0 {
-            seen_any = true;
+    for g in &all {
+        let own_found = rom::own_parts(g, &all).iter().any(|c| found.contains_key(c));
+        if !rom::included(g.id) {
+            if own_found {
+                seen_any = true;
+                out(&format!("{}: not supported by this version of the plugin (MAME set {}); nothing written for it.", g.title, g.sets));
+            }
+            continue;
         }
+        let b = rom::build(g, &found);
         let Some(images) = b.images else {
-            if b.have > 0 {
+            // as build_roms.py: a set none of whose own parts was supplied (at most parts it shares) is skipped quietly
+            if own_found {
+                seen_any = true;
                 out(&format!("{}: NOT built ({} of {} parts found; MAME set {})", g.title, b.have, g.parts.len(), g.sets));
                 if !b.missing.is_empty() {
                     out(&format!(" missing parts:\n{}", b.missing.join("\n")));
@@ -100,6 +117,13 @@ pub fn start(root: &Path, crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pe
             }
             continue;
         };
+        seen_any = true;
+        if g.untested {
+            out(&format!(
+                "  note: {} is built from the MAME set definition; its main image has no hardware-tested SHA-256 yet (sha256 {})",
+                g.id, images[0].2
+            ));
+        }
         let states: Result<Vec<State>, String> =
             images.iter().map(|(n, _, s)| rom::state(&dir, n, s).map_err(|e| format!("{n}: {e}"))).collect();
         match states {
@@ -137,7 +161,7 @@ pub fn start(root: &Path, crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pe
         );
     }
     if !seen_any {
-        out("No game built: none of the zip files contains a ga2u or spidman ROM part.");
+        out(&format!("No game built: none of the zip files contains a ROM part of a supported set ({}).", set_names()));
         out(&help());
     } else if built_any {
         out("Done. Start the Sega System 32 core on the Pocket and choose the game.");
