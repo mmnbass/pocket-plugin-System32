@@ -45,7 +45,9 @@ Python or a terminal.
 
 The plugin creates only the ROM images. It does not install the core, and it never creates, changes or restores the
 configuration files. If they are missing, the core reports "No File for Configuration ID": merge the core's release zip onto the
-SD card again. When clearing out old images, delete only the `<set>_*.bin` image files, not everything in `Assets/segas32/common`.
+SD card again. When clearing out old images, delete only a set's four ROM images: `<set>_main.bin` (program ROM image),
+`<set>_tiles.bin` (tile ROM image), `<set>_sprites.bin` (sprite ROM image) and `<set>_sound.bin` (sound ROM image). Keep its
+`<set>_u1cfg.bin` configuration file and everything else in `Assets/segas32/common`.
 
 ## Using it
 
@@ -55,9 +57,9 @@ SD card again. When clearing out old images, delete only the `<set>_*.bin` image
    - any of the sets in the table above, for example `ga2u.zip`, `spidman.zip`, `sonic.zip`;
    - a **split** regional set also needs its parent's zip (`ga2.zip` or `spidman.zip`); merged and non-merged sets work as they are.
 3. **Install and run the plugin:**
-   - **pupdate:** in the **Plugins** menu choose **Browse plugin catalog...** and pick **Sega System 32 ROMs**, or choose
-     **Install from GitHub...** and enter `mmnbass/pocket-plugin-System32` (from the command line:
-     `pupdate plugins --install mmnbass/pocket-plugin-System32`). Then run **Sega System 32 ROMs** from the Plugins menu.
+   - **pupdate:** in the **Plugins** menu choose **Install from GitHub...** and enter `mmnbass/pocket-plugin-System32` (from the
+     command line: `pupdate plugins --install mmnbass/pocket-plugin-System32`). Then run **Sega System 32 ROMs** from the Plugins
+     menu.
    - **Pocket Sync:** open **Plugins**, choose **Add Plugin**, enter `https://github.com/mmnbass/pocket-plugin-System32`, then run it.
 4. Read the result. For each game it reports one of these:
    - written and verified;
