@@ -80,7 +80,18 @@ Rust with the `wasm32-wasip1` target:
 cargo build -p system32-roms --release --target wasm32-wasip1    # -> target/wasm32-wasip1/release/plugin.wasm
 ```
 
-A release contains `plugin.wasm` and `plugin.json` (the pocket-plugin convention); the release title is the version.
+A release contains `plugin.wasm` and `plugin.json` (the pocket-plugin convention; pupdate and Pocket Sync download these two by
+name) and `THIRD_PARTY_NOTICES.txt`; the release title is the version. Release assets are made only with
+
+```
+tools/build_release.sh <commit> <outdir>
+```
+
+which builds the committed source of `<commit>` in a fresh directory with `--locked` and Rust path remapping (no path of the
+build machine ends up in `plugin.wasm`; the result does not depend on where it is built), checks that `THIRD_PARTY_NOTICES.txt` is
+current (`tools/gen_notices.py --check`), scans the assets for the build machine's identity and local paths
+(`tools/privacy_scan.py`; any finding fails the build) and writes `SHA256SUMS`. A plain `cargo build` is for development only.
+After a dependency change, regenerate the notices with `python3 tools/gen_notices.py` and commit them.
 
 Tests (`S32_BUILD_ROMS` = path of the core's `build_roms.py`, the reference implementation, in the version with the regional sets
 and SegaSonic):
@@ -113,6 +124,8 @@ recognises the set, says it is not supported, and writes nothing for it (the nat
 
 GPL-3.0-or-later (`LICENSE`), like the core. The Rust dependencies compiled into the plugin (`extism-pdk`, `zip`, `flate2`,
 `crc32fast`, `sha2`, `serde`, `serde_json` and theirs, pinned in `Cargo.lock`) are under permissive licences compatible with it: MIT,
-Apache-2.0, BSD-3-Clause and Zlib.
+Apache-2.0, BSD-3-Clause and Zlib. `THIRD_PARTY_NOTICES.txt` (also a release asset) holds the copyright and licence notices of
+everything linked into `plugin.wasm`: those crates, the Rust standard library and wasi-libc (the C runtime of the `wasm32-wasip1`
+target; its licence files in `notices/wasi-libc/`).
 
 `logo.png` is the core's own menu icon (`icon.bin` of `mmnbass.System32` 0.1.0, an original design), shown by Pocket Sync.

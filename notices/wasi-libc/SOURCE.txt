@@ -1,0 +1,4 @@
+wasi-libc licence files, copied verbatim from https://github.com/WebAssembly/wasi-libc at commit
+2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13 (the wasi-libc of wasi-sdk 34, tag wasi-sdk-34 = 86e11644f8d69d78e4103c6c0abecb5e364c063f),
+which is the C runtime (self-contained libc.a) of Rust's wasm32-wasip1 target linked into plugin.wasm.
+dlmalloc-NOTICE.txt = the first lines of dlmalloc/src/malloc.c (its public-domain / CC0 dedication).
