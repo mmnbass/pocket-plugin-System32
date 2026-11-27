@@ -305,6 +305,9 @@ fn a_set_without_any_of_its_own_parts_is_skipped_quietly() {
 /// build_roms.py's for the same parts.
 #[test]
 fn prototype_gate() {
+    // since 0.2.0 the prototype is included and tested: like every tested set, forged parts (right CRC32 and size, other contents)
+    // build images that do not match the hardware-tested SHA-256, so the set is refused and nothing is written; build_roms.py
+    // refuses the same zip. With the gate set (INCLUDE_SONICP = false) it is named as not supported and nothing is written.
     let root = fake_card();
     let sp = game("sonicp");
     let z = root.join(COMMON).join("sonicp.zip");
@@ -312,38 +315,26 @@ fn prototype_gate() {
     let before = tree(&root);
     let (r, log) = run(&root);
     assert_eq!(r, Reply::Exit);
-    assert!(!log.contains("rev. C") && !log.contains("NOT built"), "{log}");
-    let names: Vec<String> = rom::ORDER.iter().map(|k| format!("sonicp_{k}.bin")).collect();
+    assert!(!log.contains("rev. C"), "{log}");
     if rom::INCLUDE_SONICP {
-        assert!(log.contains("note: sonicp is built from the MAME set definition") && log.contains("written and verified"), "{log}");
-        let changed: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
-        let after = tree(&root);
-        for k in after.keys().chain(before.keys()) {
-            let ok = before.get(k) == after.get(k) || changed.iter().any(|n| k == &format!("{COMMON}/{n}"));
-            assert!(ok, "unexpected change: {k}");
-        }
+        assert!(!sp.untested && sp.images.iter().all(|i| i.sha256.is_some()), "sonicp has tested SHA-256 values");
+        assert!(log.contains("SegaSonic The Hedgehog (Japan, prototype): NOT built") && log.contains("does not match the tested image"), "{log}");
+        assert!(!log.contains("written and verified"), "{log}");
+        assert_eq!(tree(&root), before, "nothing is written for a refused set");
+        let found = rom::scan(&root.join(COMMON), &["sonicp.zip".into()], &sp.parts.iter().map(|p| p.0).collect(), &mut |_| {});
+        let b = rom::build(&sp, &found);
+        assert!(b.images.is_none() && b.wrong.len() == 4 && b.wrong.iter().all(|w| w.contains("does not match the tested image")), "{:?}", b.wrong);
+        let py = common::workdir("py-sonicp");
+        let out = std::process::Command::new("python3").arg("-I").arg(common::build_roms_py()).arg("--out").arg(&py).arg(&z).output().unwrap();
+        let pyout = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && pyout.contains("does not match the tested image"), "build_roms.py must refuse it too: {pyout}");
+        assert!(rom::ORDER.iter().all(|k| !py.join(format!("sonicp_{k}.bin")).exists()), "build_roms.py wrote a refused image");
+        fs::remove_dir_all(&py).unwrap();
     } else {
         assert!(log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported by this version of the plugin"), "{log}");
         assert!(!log.contains("written and verified") && !log.contains("No game built"), "{log}");
         assert_eq!(tree(&root), before, "nothing is written for a gated set");
     }
-    // the builder itself, against build_roms.py on the same zip
-    let found = rom::scan(&root.join(COMMON), &["sonicp.zip".into()], &sp.parts.iter().map(|p| p.0).collect(), &mut |_| {});
-    let b = rom::build(&sp, &found);
-    let imgs = b.images.expect("sonicp builds from the definition alone");
-    let py = common::workdir("py-sonicp");
-    let out = std::process::Command::new("python3").arg("-I").arg(common::build_roms_py()).arg("--out").arg(&py).arg(&z).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    for (n, d, sha) in &imgs {
-        assert_eq!(&rom::sha256_hex(d), sha);
-        assert!(fs::read(py.join(n)).unwrap() == *d, "{n} differs from build_roms.py's");
-    }
-    if rom::INCLUDE_SONICP {
-        for (n, d, _) in &imgs {
-            assert!(fs::read(root.join(COMMON).join(n)).unwrap() == *d, "{n}");
-        }
-    }
-    fs::remove_dir_all(&py).unwrap();
 }
 
 /// The image checks after assembly: parts with the right CRC32 and size but other contents (synthetic, forged CRCs) make images

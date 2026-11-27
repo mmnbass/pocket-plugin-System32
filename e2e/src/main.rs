@@ -291,7 +291,7 @@ fn main() {
             None => println!("SKIP t16-{set}: no {set} zip in the config"),
         }
     }
-    let included: Vec<&str> = ["ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj"].into_iter().filter(|s| zmap.contains_key(*s)).collect();
+    let included: Vec<&str> = ALL_SETS.into_iter().filter(|s| zmap.contains_key(*s)).collect();   // every set (the prototype too, since 0.2.0)
     cases.push(("t17-all".into(), zmap.values().cloned().collect(), included.clone()));
     for (tag, zips, sets) in &cases {
         let card = c.card(tag);
@@ -319,27 +319,29 @@ fn main() {
                 !choice(&r2) && r2.log.matches("already installed and verified").count() == sets.len() && tree(&card) == before,
                 &r2.log,
             );
-            let gated = zmap.contains_key("sonicp");
+            let has = zmap.contains_key("sonicp");
             c.check(
-                "t18b: with every set, the prototype is named as not supported and none of its files is written",
-                !gated || (r.log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported") && !d.join("sonicp_main.bin").exists()),
+                "t18b: with every set, the prototype (included since 0.2.0) is built: its four images exist",
+                !has || ["main", "tiles", "sprites", "sound"].iter().all(|k| d.join(format!("sonicp_{k}.bin")).exists()),
                 &r.log,
             );
         }
     }
     match zmap.get("sonicp") {
         Some(z) => {
-            // gated (rom::INCLUDE_SONICP = false): named as not supported, the card unchanged, sonic (one shared part) not reported
+            // included (rom::INCLUDE_SONICP = true since 0.2.0): its four images written, each equal to the hardware-tested one;
+            // sonic (one shared part) not reported
             let card = c.card("t19");
             put(&card, &[z.as_path()]);
-            let before = tree(&card);
             let r = c.run(&card, &[]);
+            let dd = card.join(COMMON);
+            let same = ["main", "tiles", "sprites", "sound"].iter().all(|k| {
+                let n = format!("sonicp_{k}.bin");
+                c.refs.get(&n).map_or(false, |rf| fs::read(dd.join(&n)).ok().as_ref() == Some(rf))
+            });
             c.check(
-                "t19: sonicp.zip (prototype, gated) -> 'not supported by this version', nothing written, sonic not reported",
-                r.log.contains("SegaSonic The Hedgehog (Japan, prototype): not supported by this version of the plugin")
-                    && !r.log.contains("rev. C")
-                    && !r.log.contains("written and verified")
-                    && tree(&card) == before,
+                "t19: sonicp.zip (prototype) -> its four images written and verified, each == the tested image, sonic not reported",
+                r.log.contains("SegaSonic The Hedgehog (Japan, prototype): written and verified") && !r.log.contains("rev. C") && same,
                 &r.log,
             );
         }

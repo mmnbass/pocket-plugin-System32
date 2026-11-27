@@ -111,10 +111,10 @@ fn the_gate_excludes_exactly_the_prototype() {
         want.insert(3, "sonicp");
     }
     assert_eq!(ids, want);
-    // every included set except a gated untested one has a tested SHA-256 for all four images
+    // every included set has a hardware-tested SHA-256 for all four images (the prototype too, since 0.2.0)
     for g in rom::games() {
-        assert_eq!(g.untested, g.id == "sonicp", "{}", g.id);
-        assert!(g.untested || g.images.iter().all(|i| i.sha256.is_some()), "{}", g.id);
+        assert!(!g.untested, "{}", g.id);
+        assert!(g.images.iter().all(|i| i.sha256.is_some()), "{}", g.id);
     }
     let names = rom::output_names();
     assert_eq!(names.len(), want.len() * 4);

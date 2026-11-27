@@ -14,12 +14,11 @@ Builds the ROM images for the [Sega System 32 core for Analogue Pocket](https://
 | Spider-Man: The Videogame | US, Rev A | `spidmanu` | `spidman` |
 | Spider-Man: The Videogame | Japan | `spidmanj` | `spidman` |
 | SegaSonic The Hedgehog | Japan, rev. C | `sonic` | (is the parent) |
+| SegaSonic The Hedgehog | Japan, prototype | `sonicp` | (its own set) |
 
 Merged, split and non-merged sets all work. A **split** regional set contains only its own program ROMs, so it also needs its
 parent's zip (`ga2.zip` or `spidman.zip`) next to it. Give the plugin your own MAME sets as they are; every ROM part is found by its
 CRC32, whatever its file is called. A set whose zips are not on the card is simply not mentioned.
-
-The SegaSonic prototype (`sonicp`) is not supported by this version: the plugin recognises it, says so, and writes nothing for it.
 
 It does the same job as the core's `build_roms.py`, with the same checks and byte-for-byte the same images, without needing
 Python or a terminal.
@@ -88,28 +87,25 @@ and SegaSonic):
 S32_BUILD_ROMS=/path/to/build_roms.py cargo test -p system32-roms
 ```
 
-- `tests/reference.rs`: the plugin's tables equal `build_roms.py`'s `GAMES` (every set, the gated prototype included), its image
+- `tests/reference.rs`: the plugin's tables equal `build_roms.py`'s `GAMES` (every set, the prototype included), its image
   assembly equals `build_roms.py`'s own `build()` byte for byte on random part data for every set, and each set's "own" parts (which
   decide whether a set that was not supplied is skipped quietly) equal `build_roms.py`'s (no ROM data needed).
 - `tests/real_sets.rs`: with `S32_REAL_CONFIG` set to the private e2e config, the plugin's flow on your own MAME sets, each alone and
   all together, against `build_roms.py` and the expected images (without it, the test checks nothing and says so).
 - `tests/safety.rs`: existing files, refusal and replacement, simulated crashes at every write step and recovery, write failures,
   folders and links in place of files, which zip files are read, unreadable zips and corrupt entries, that nothing outside
-  `Assets/segas32/common` changes, the quiet skip of sets not supplied, and the prototype gate (synthetic parts whose CRC32 is
-  forged to the table's; no ROM data).
+  `Assets/segas32/common` changes, the quiet skip of sets not supplied, and that forged prototype parts (synthetic data whose CRC32 is
+  forged to the table's; no ROM data) are refused by the tested SHA-256, in the plugin and in `build_roms.py`.
 - `e2e/`: runs the built `plugin.wasm` in the Extism host runtime, set up the way pupdate and Pocket Sync set up plugins, on fake SD
   cards made from your own MAME sets. It checks the images against the hardware-tested images and against `build_roms.py`'s output for
-  the same zips: `cargo run -p e2e --release -- target/wasm32-wasip1/release/plugin.wasm <config.json>` (see `e2e/src/main.rs` for
+  the same zips: `cargo run -p e2e --bin e2e --release -- target/wasm32-wasip1/release/plugin.wasm <config.json>` (see `e2e/src/main.rs` for
   the private config file). ROM data never goes into this repository.
 
-### The SegaSonic prototype gate
+### The SegaSonic prototype
 
-`sonicp` is fully implemented (its table, layouts and the 0xFF fill are checked against `build_roms.py` like every other set) but
-excluded by one compile-time constant, `INCLUDE_SONICP` in `src/rom.rs` (default `false`), because it does not yet run on hardware.
-To include it: set the constant to `true`; the native tests follow the constant on their own; in `e2e/src/main.rs` the `sonicp` cases
-(t18b, t19) expect the gated behaviour and must then expect its four images instead; add `sonicp` to the README's table. It has no
-hardware-tested SHA-256, so (as in `build_roms.py`) its images are checked against the SHA-256 of the images just built, and the
-plugin says so.
+`sonicp` is built since 0.2.0 (core 0.2.0 runs it on hardware); its four images are checked against the hardware-tested SHA-256
+like every other set. The compile-time constant `INCLUDE_SONICP` in `src/rom.rs` (now `true`) can gate it again: the plugin then
+recognises the set, says it is not supported, and writes nothing for it (the native tests follow the constant).
 
 ## Licence
 

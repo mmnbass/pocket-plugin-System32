@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (the version with the regional sets and SegaSonic, sha256 043e26d4...). Same sets, parts, layouts,
+//! tool `build_roms.py` (the version with the regional sets and SegaSonic, sha256 1f633e71...). Same sets, parts, layouts,
 //! CRC32 matching, part checks and SHA-256 checks of every finished image. No ROM data is contained here: only part names,
 //! sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
 //!
@@ -12,13 +12,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-/// The SegaSonic prototype (`sonicp`) is in the table (identical to build_roms.py's) but is NOT built by the plugin while this is
-/// false: it does not yet run on hardware. Its parts are still recognised, so the plugin says that the set is not supported by
-/// this version instead of reporting it as incomplete, and it never writes its files.
-///
-/// To include it: set this to true (the native tests follow this constant), make the e2e harness's sonicp cases (t18b, t19)
-/// expect its four images, and add the set to the README's table.
-pub const INCLUDE_SONICP: bool = false;
+/// The SegaSonic prototype (`sonicp`): built since 0.2.0 (it runs on hardware with core 0.2.0; its four images are the ones tested
+/// there). Setting this to false gates it again: its parts are then still recognised, the plugin says that the set is not supported
+/// by this version instead of reporting it as incomplete, and it never writes its files (the native tests follow this constant).
+pub const INCLUDE_SONICP: bool = true;
 
 /// Whether the plugin builds the set `id` (every set except a gated one).
 pub fn included(id: &str) -> bool {
@@ -256,12 +253,12 @@ pub fn all_games() -> Vec<Game> {
         ],
     };
     // The prototype (gated by INCLUDE_SONICP): every ROM but one differs; tile and sprite ROMs are byte-wide, 2 MB of tiles (the
-    // image's upper half is filled FF, as in the retail set) and 8 MB of sprites. Not yet tested on hardware: no SHA-256.
+    // image's upper half is filled FF, as in the retail set) and 8 MB of sprites. SHA-256 = the images tested on hardware (core 0.2.0).
     let sonicp = Game {
         id: "sonicp",
         title: "SegaSonic The Hedgehog (Japan, prototype)",
         sets: "sonicp".into(),
-        untested: true,
+        untested: false,
         parts: vec![
             (0xDA05DCBB, "sonpg0.bin", 0x20000), (0xC57DC5C5, "sonpg1.bin", 0x20000),
             (0xA7DA7546, "sonpd0.bin", 0x40000), (0xC30E4C70, "sonpd1.bin", 0x40000),
@@ -279,13 +276,13 @@ pub fn all_games() -> Vec<Game> {
                 "main",
                 cat(vec![rep(Part(0xDA05DCBB), 4), rep(Part(0xC57DC5C5), 4), rep(inter(16, &[(0xA7DA7546, "01"), (0xC30E4C70, "10")]), 2)]),
                 0x200000,
-                None,
+                Some("e8f35ebe3c8934185d303ffca86a35bf5b90ba324365ba8837c7172b8ce262e3"),
             ),
             img(
                 "tiles",
                 vec![inter(32, &[(0x445E31B9, "0001"), (0xA5DE28B2, "0010"), (0x3D234181, "0100"), (0x7CE7554B, "1000")]), Fill(0x200000, 0xFF)],
                 0x400000,
-                None,
+                Some("04aa47d8f4cbb5868220cd8039d2a6ee6fbc437d2b3d1822f6fd8ff1bd9ab1ec"),
             ),
             img(
                 "sprites",
@@ -297,9 +294,9 @@ pub fn all_games() -> Vec<Game> {
                     ],
                 )],
                 0x800000,
-                None,
+                Some("4dd0d687ae4d70cb1ca361d28760b26296bc1fa125438d3f40cc2e25a67f5de9"),
             ),
-            img("sound", cat(vec![rep(Part(0x569C8D4B), 4), vec![Part(0xF4FA5A21), Part(0xE1BD45A5), Part(0xCF56B5A0)]]), 0x400000, None),
+            img("sound", cat(vec![rep(Part(0x569C8D4B), 4), vec![Part(0xF4FA5A21), Part(0xE1BD45A5), Part(0xCF56B5A0)]]), 0x400000, Some("e2b3f6ec21ab9a6c1ae16e5a7c6a0f89b4992ba1235bc3e146ebe5892907fc41")),
         ],
     };
     let ga2 = clone(
