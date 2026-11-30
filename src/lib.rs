@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! pocket-plugin (https://github.com/openfpga-library/pocket-plugin) for pupdate and Pocket Sync: builds the ROM images of the
-//! Sega System 32 core (mmnbass.System32) from the user's own MAME ROM sets in Assets/segas32/common on the SD card.
-//! No ROM data is contained in this plugin, and it makes no network requests (plugin.json allows no hosts).
+//! Sega System 32 core (mmnbass.System32) from the user's own MAME ROM sets in Assets/segas32/common on the SD card, and for the
+//! Alien3 sets their factory EEPROM file `<set>_eeprom.bin` (see flow.rs: same semantics as build_roms.py; a different existing file
+//! is replaced only after the replace question, the plugin's equivalent of build_roms.py's --force).
+//! No ROM data is contained in this plugin, and it makes no network requests (plugin.json allows no hosts). It reads and writes only
+//! in Assets/segas32/common, never in Saves/.
 
 pub mod flow;
 pub mod rom;

@@ -2,7 +2,7 @@
 //! End-to-end test: the built plugin.wasm in the Extism host runtime, configured the way pupdate and Pocket Sync configure plugins
 //! (SD card mounted as "pocket", a private "host" folder, WASI, no allowed network hosts, 5-minute limit), against fake SD cards
 //! built from the user's own MAME sets. Outputs are compared with the hardware-tested images and with the reference tool
-//! build_roms.py run on the same zips.
+//! build_roms.py run on the same zips. For the Alien3 sets this includes their factory EEPROM file `<set>_eeprom.bin`.
 //!
 //!     cargo run -p e2e --release -- <plugin.wasm> <config.json>
 //!
@@ -79,6 +79,7 @@ impl Ctx {
         fs::write(root.join("Assets/other/common/other.zip"), b"another core's file").unwrap();
         fs::create_dir_all(root.join("Saves/segas32/mmnbass.System32")).unwrap();
         fs::write(root.join("Saves/segas32/mmnbass.System32/ga2u.sav"), b"save").unwrap();
+        fs::write(root.join("Saves/segas32/mmnbass.System32/alien3.sav"), b"alien3 save").unwrap();
         root
     }
 
@@ -217,13 +218,21 @@ fn put(card: &Path, zips: &[&Path]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The four image names of each set.
+/// The sets with a factory EEPROM file (build_roms.py's "eeprom").
+const EEPROM_SETS: [&str; 3] = ["alien3", "alien3u", "alien3j"];
+
+/// The file names of each set: its four images and, for an Alien3 set, its factory EEPROM file.
 fn names_of(sets: &[&str]) -> Vec<String> {
-    sets.iter().flat_map(|s| ["main", "tiles", "sprites", "sound"].iter().map(move |k| format!("{s}_{k}.bin"))).collect()
+    sets.iter()
+        .flat_map(|s| {
+            let e = EEPROM_SETS.contains(s).then(|| format!("{s}_eeprom.bin"));
+            ["main", "tiles", "sprites", "sound"].iter().map(move |k| format!("{s}_{k}.bin")).chain(e)
+        })
+        .collect()
 }
 
-/// Every image name any set of build_roms.py could write (gated sets included).
-const ALL_SETS: [&str; 8] = ["ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj"];
+/// Every set of build_roms.py (gated sets included).
+const ALL_SETS: [&str; 11] = ["ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj", "alien3", "alien3u", "alien3j"];
 
 fn choice(r: &Run) -> bool {
     r.messages.first().map(|m| m.get("Choice").is_some()).unwrap_or(false)
@@ -285,6 +294,9 @@ fn main() {
         ("spidmanu", vec!["spidmanu"]),
         ("spidmanj", vec!["spidman", "spidmanj"]), // this spidmanj.zip also holds its parent's program parts
         ("sonic", vec!["sonic"]),
+        ("alien3", vec!["alien3"]),
+        ("alien3u", vec!["alien3u"]),                // non-merged: its own and the shared parts, not alien3's program
+        ("alien3j", vec!["alien3", "alien3u", "alien3j"]), // the merged set (alien3u/ and alien3j/ inside)
     ] {
         match zmap.get(set) {
             Some(z) => cases.push((format!("t16-{set}"), vec![z.clone()], builds)),
@@ -420,6 +432,78 @@ fn main() {
         c.check("t22: byte-identical to build_roms.py", py.is_ok(), &py.err().unwrap_or_default());
     } else {
         println!("SKIP t22: no spidmanu zip in the config");
+    }
+
+    // 23-25: the factory EEPROM file of the Alien3 sets
+    if let Some(a3z) = zmap.get("alien3") {
+        let a3 = names_of(&["alien3"]);
+        let a3r: Vec<&str> = a3.iter().map(|n| n.as_str()).collect();
+        // t23: a different alien3_eeprom.bin present: the images are written, only the EEPROM file is asked about; Keep keeps it,
+        // Kill keeps it, Replace writes the verified image
+        let card = c.card("t23");
+        put(&card, &[a3z.as_path()]);
+        let d = card.join(COMMON);
+        fs::write(d.join("alien3_eeprom.bin"), b"the user's own EEPROM file").unwrap();
+        let before = tree(&card);
+        let r = c.run(&card, &["Keep the existing files"]);
+        let q = r.messages[0]["Choice"]["query"].as_str().unwrap_or("").to_string();
+        c.check(
+            "t23a: different alien3_eeprom.bin present -> images == expected, asked about the EEPROM file only, 'Keep' -> kept",
+            q.contains("alien3_eeprom.bin")
+                && !q.contains("alien3_main")
+                && c.not_ref(&d, &a3r[..4]).is_empty()
+                && fs::read(d.join("alien3_eeprom.bin")).unwrap() == b"the user's own EEPROM file"
+                && only_changed(&before, &tree(&card), &a3r[..4]).is_ok()
+                && r.log.contains("alien3_eeprom.bin already present")
+                && r.messages.last().unwrap() == &json!("Exit"),
+            &format!("{q}\n{}", r.log),
+        );
+        let mid = tree(&card);
+        let r = c.run(&card, &["KILL"]);
+        c.check("t23b: Kill at the EEPROM question -> card unchanged", tree(&card) == mid && r.log.contains("Stopped"), &r.log);
+        let r = c.run(&card, &["Replace them"]);
+        c.check(
+            "t23c: 'Replace them' -> alien3_eeprom.bin == the tested factory EEPROM image, nothing else changed",
+            c.not_ref(&d, &a3r).is_empty() && only_changed(&mid, &tree(&card), &a3r[4..]).is_ok() && r.log.contains("alien3_eeprom.bin (128 bytes)"),
+            &r.log,
+        );
+        // t24: the set without its EEPROM dump: a note, no file, no failure
+        let sd = work.join("noeep");
+        fs::create_dir_all(&sd).unwrap();
+        let stripped = rewrite(a3z, &|c| c != 0x6E1D9DF3, "", &sd.join("alien3.zip"));
+        let card = c.card("t24");
+        let placed = put(&card, &[&stripped]);
+        let before = tree(&card);
+        let r = c.run(&card, &[]);
+        let d = card.join(COMMON);
+        c.check(
+            "t24: alien3.zip without its EEPROM dump -> images == expected, a note, no alien3_eeprom.bin, no question, no failure",
+            !choice(&r)
+                && c.not_ref(&d, &a3r[..4]).is_empty()
+                && !d.join("alien3_eeprom.bin").exists()
+                && only_changed(&before, &tree(&card), &a3r[..4]).is_ok()
+                && r.log.contains("(93c45_eeprom.ic76, CRC32 6e1d9df3) was not found, alien3_eeprom.bin not written")
+                && !r.log.contains("FAILED")
+                && r.log.contains("Done."),
+            &r.log,
+        );
+        let py = c.python_same(&placed, &d, &a3r);
+        c.check("t24: byte-identical to build_roms.py (which writes no EEPROM file either)", py.is_ok(), &py.err().unwrap_or_default());
+        // t25: an identical alien3_eeprom.bin with different images: one question, naming the images only; Keep -> nothing written
+        let card = c.card("t25");
+        put(&card, &[a3z.as_path()]);
+        let d = card.join(COMMON);
+        fs::write(d.join("alien3_main.bin"), b"old main").unwrap();
+        let before = tree(&card);
+        let r = c.run(&card, &["Keep the existing files"]);
+        let q = r.messages[0]["Choice"]["query"].as_str().unwrap_or("").to_string();
+        c.check(
+            "t25: different alien3_main.bin present -> asked (names it only), 'Keep' -> nothing of the set written, its EEPROM file neither",
+            q.contains("alien3_main.bin") && !q.contains("eeprom") && tree(&card) == before,
+            &format!("{q}\n{}", r.log),
+        );
+    } else {
+        println!("SKIP t23-t25: no alien3 zip in the config");
     }
 
     // 4-6: split and merged sets made from the user's non-merged ga2u.zip (as in build_roms.py's private test)

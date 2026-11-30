@@ -15,17 +15,21 @@ Builds the ROM images for the [Sega System 32 core for Analogue Pocket](https://
 | Spider-Man: The Videogame | Japan | `spidmanj` | `spidman` |
 | SegaSonic The Hedgehog | Japan, rev. C | `sonic` | (is the parent) |
 | SegaSonic The Hedgehog | Japan, prototype | `sonicp` | (its own set) |
+| Alien3: The Gun | World | `alien3` | (is the parent) |
+| Alien3: The Gun | US, Rev A | `alien3u` | `alien3` |
+| Alien3: The Gun | Japan | `alien3j` | `alien3` |
 
 Merged, split and non-merged sets all work. A **split** regional set contains only its own program ROMs, so it also needs its
-parent's zip (`ga2.zip` or `spidman.zip`) next to it. Give the plugin your own MAME sets as they are; every ROM part is found by its
+parent's zip (`ga2.zip`, `spidman.zip` or `alien3.zip`) next to it. Give the plugin your own MAME sets as they are; every ROM part is found by its
 CRC32, whatever its file is called. A set whose zips are not on the card is simply not mentioned.
 
 It does the same job as the core's `build_roms.py`, with the same checks and byte-for-byte the same images, without needing
 Python or a terminal.
 
 - **No ROM data is included,** and none is downloaded: the plugin makes no network requests (it declares no network hosts).
-- **It reads and writes only in `Assets/segas32/common`** on the SD card, and writes only the core's image files: four per set,
-  `<set>_main.bin`, `<set>_tiles.bin`, `<set>_sprites.bin` and `<set>_sound.bin` (for example `ga2u_main.bin`).
+- **It reads and writes only in `Assets/segas32/common`** on the SD card (never in `Saves/`), and writes only the core's image
+  files: four per set, `<set>_main.bin`, `<set>_tiles.bin`, `<set>_sprites.bin` and `<set>_sound.bin` (for example
+  `ga2u_main.bin`), and for an Alien3 set also its factory EEPROM file `<set>_eeprom.bin` (see below).
 - **Every part and every image is checked:** each part is found by its CRC32 and its size is checked, and each finished image must
   match the SHA-256 of the image tested on hardware. Nothing is written for a game unless all four of its images are correct.
 - **Your files are safe:** an image that is already correct is left alone, and a different file with the same name is replaced only
@@ -35,27 +39,47 @@ Python or a terminal.
   of a game's images may already be new and others not yet; running the plugin again removes any leftover temporary files and
   completes the rest.
 
+### The factory EEPROM file of the Alien3 sets (since 0.3.0)
+
+Alien3: The Gun keeps its settings and gun calibration in an EEPROM. MAME's sets contain the factory EEPROM of a calibrated board
+(`93c45_eeprom.ic76`, 128 bytes, CRC32 `6e1d9df3`, the same in all three sets). After a set's four images are in place, the plugin
+writes it as `<set>_eeprom.bin` (for example `alien3u_eeprom.bin`), exactly as `build_roms.py` does:
+
+- the dump must be exactly 128 bytes; the two bytes of every 16-bit word are swapped (MAME's big-endian dump into the core's word
+  order), and the result must match the SHA-256 of the file tested on hardware; otherwise nothing is written for it and the plugin
+  says why;
+- if the dump is not in your zips, the plugin says so and writes no EEPROM file. That is not an error: a new installation then
+  starts like a board with an erased EEPROM (calibrate the guns in the operator menu's GUN ADJUSTMENT);
+- a file of that name that is already correct is left alone; a different one is replaced only if you say so (the same question as
+  for the images; unattended, it is kept). If one of the set's images differs and you keep it, nothing of that set is written, the
+  EEPROM file neither.
+
+The core uses this file only while the set has no save of its own: once you have played, the save in `Saves/` takes precedence. The
+plugin never reads, writes or deletes anything in `Saves/`.
+
 ## What comes from where
 
 | Files | Supplied by |
 | --- | --- |
-| The MAME set zips, for example `ga2u.zip`, `spidman.zip`, `sonic.zip` (your own MAME sets) | **you** |
+| The MAME set zips, for example `ga2u.zip`, `spidman.zip`, `sonic.zip`, `alien3.zip` (your own MAME sets) | **you** |
 | The core, the game entries (`Assets/segas32/mmnbass.System32/*.json`) and the configuration files (`*_u1cfg.bin`) in `Assets/segas32/common` | **the core's release zip** |
-| The ROM images `<set>_main.bin`, `<set>_tiles.bin`, `<set>_sprites.bin`, `<set>_sound.bin` in `Assets/segas32/common` | **this plugin** |
+| The ROM images `<set>_main.bin`, `<set>_tiles.bin`, `<set>_sprites.bin`, `<set>_sound.bin` in `Assets/segas32/common`, and the Alien3 sets' factory EEPROM files `<set>_eeprom.bin` | **this plugin** |
 
 The plugin creates only the ROM images. It does not install the core, and it never creates, changes or restores the
 configuration files. If they are missing, the core reports "No File for Configuration ID": merge the core's release zip onto the
 SD card again. When clearing out old images, delete only a set's four ROM images: `<set>_main.bin` (program ROM image),
-`<set>_tiles.bin` (tile ROM image), `<set>_sprites.bin` (sprite ROM image) and `<set>_sound.bin` (sound ROM image). Keep its
-`<set>_u1cfg.bin` configuration file and everything else in `Assets/segas32/common`.
+`<set>_tiles.bin` (tile ROM image), `<set>_sprites.bin` (sprite ROM image) and `<set>_sound.bin` (sound ROM image), and for an
+Alien3 set `<set>_eeprom.bin` (factory EEPROM). Keep its `<set>_u1cfg.bin` configuration file and everything else in
+`Assets/segas32/common`.
 
 ## Using it
 
 1. **Install the core** if you haven't: merge the core's release zip onto the SD card (see the core's README). This also puts the
    configuration files in place.
 2. **Copy your own MAME ROM set zips** into `Assets/segas32/common` on the SD card. No ROMs are included with the plugin or the core.
-   - any of the sets in the table above, for example `ga2u.zip`, `spidman.zip`, `sonic.zip`;
-   - a **split** regional set also needs its parent's zip (`ga2.zip` or `spidman.zip`); merged and non-merged sets work as they are.
+   - any of the sets in the table above, for example `ga2u.zip`, `spidman.zip`, `sonic.zip`, `alien3.zip`;
+   - a **split** regional set also needs its parent's zip (`ga2.zip`, `spidman.zip` or `alien3.zip`); merged and non-merged sets
+     work as they are.
 3. **Install and run the plugin:**
    - **pupdate:** in the **Plugins** menu choose **Install from GitHub...** and enter `mmnbass/pocket-plugin-System32` (from the
      command line: `pupdate plugins --install mmnbass/pocket-plugin-System32`). Then run **Sega System 32 ROMs** from the Plugins
@@ -69,8 +93,9 @@ SD card again. When clearing out old images, delete only a set's four ROM images
 
 The zips can stay in `Assets/segas32/common` or be deleted afterwards; the core does not read them.
 
-If a file with an image's name is already there but differs from the verified image, the plugin asks before replacing it. In an
-unattended pupdate run (`update -y`) that question is answered with Cancel, so nothing is replaced.
+If a file with an image's name (or an Alien3 set's `<set>_eeprom.bin`) is already there but differs from the verified file, the
+plugin asks before replacing it. In an unattended pupdate run (`update -y`) that question is answered with Cancel, so nothing is
+replaced.
 
 ## Building and testing (developers)
 
@@ -93,22 +118,25 @@ current (`tools/gen_notices.py --check`), scans the assets for the build machine
 (`tools/privacy_scan.py`; any finding fails the build) and writes `SHA256SUMS`. A plain `cargo build` is for development only.
 After a dependency change, regenerate the notices with `python3 tools/gen_notices.py` and commit them.
 
-Tests (`S32_BUILD_ROMS` = path of the core's `build_roms.py`, the reference implementation, in the version with the regional sets
-and SegaSonic):
+Tests (`S32_BUILD_ROMS` = path of the core's `build_roms.py`, the reference implementation, in the version with the regional sets,
+SegaSonic and Alien3):
 
 ```
 S32_BUILD_ROMS=/path/to/build_roms.py cargo test -p system32-roms
 ```
 
-- `tests/reference.rs`: the plugin's tables equal `build_roms.py`'s `GAMES` (every set, the prototype included), its image
-  assembly equals `build_roms.py`'s own `build()` byte for byte on random part data for every set, and each set's "own" parts (which
-  decide whether a set that was not supplied is skipped quietly) equal `build_roms.py`'s (no ROM data needed).
+- `tests/reference.rs`: the plugin's tables equal `build_roms.py`'s `GAMES` (every set, the prototype included, and the Alien3
+  sets' factory EEPROM entries), its image assembly equals `build_roms.py`'s own `build()` byte for byte on random part data for
+  every set, its EEPROM word swap equals `build_roms.py`'s own `main()` on a synthetic dump, and each set's "own" parts (which decide
+  whether a set that was not supplied is skipped quietly) equal `build_roms.py`'s (no ROM data needed).
 - `tests/real_sets.rs`: with `S32_REAL_CONFIG` set to the private e2e config, the plugin's flow on your own MAME sets, each alone and
   all together, against `build_roms.py` and the expected images (without it, the test checks nothing and says so).
 - `tests/safety.rs`: existing files, refusal and replacement, simulated crashes at every write step and recovery, write failures,
   folders and links in place of files, which zip files are read, unreadable zips and corrupt entries, that nothing outside
-  `Assets/segas32/common` changes, the quiet skip of sets not supplied, and that forged prototype parts (synthetic data whose CRC32 is
-  forged to the table's; no ROM data) are refused by the tested SHA-256, in the plugin and in `build_roms.py`.
+  `Assets/segas32/common` changes, the quiet skip of sets not supplied, that forged prototype and Alien3 parts (synthetic data whose
+  CRC32 is forged to the table's; no ROM data) are refused by the tested SHA-256, in the plugin and in `build_roms.py`, and the
+  factory EEPROM file on a synthetic set: written word-swapped, a missing dump (a note, not a failure), an existing file kept or
+  replaced, a dump of the wrong size or hash refused, links in its place and `Saves/` never touched.
 - `e2e/`: runs the built `plugin.wasm` in the Extism host runtime, set up the way pupdate and Pocket Sync set up plugins, on fake SD
   cards made from your own MAME sets. It checks the images against the hardware-tested images and against `build_roms.py`'s output for
   the same zips: `cargo run -p e2e --bin e2e --release -- target/wasm32-wasip1/release/plugin.wasm <config.json>` (see `e2e/src/main.rs` for

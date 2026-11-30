@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The reference tool. Set S32_BUILD_ROMS to its path (build_roms.py with the regional sets and SegaSonic, sha256 1f633e71...).
+/// The reference tool. Set S32_BUILD_ROMS to its path (build_roms.py with the regional sets, SegaSonic and Alien3, sha256
+/// 1bddfacc...).
 pub fn build_roms_py() -> PathBuf {
     let p = PathBuf::from(std::env::var("S32_BUILD_ROMS").expect("set S32_BUILD_ROMS to the reference build_roms.py"));
     assert!(p.is_file(), "S32_BUILD_ROMS: {} is not a file", p.display());

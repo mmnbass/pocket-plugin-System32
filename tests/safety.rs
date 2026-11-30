@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! File safety on a fake SD card, with synthetic images (no ROM data): existing files, refusal, replacement, interrupted runs,
-//! write failures, non-file targets, links, zip selection, unreadable zips, and that nothing outside Assets/segas32/common changes.
+//! write failures, non-file targets, links, zip selection, unreadable zips, that nothing outside Assets/segas32/common changes, and
+//! the factory EEPROM file of the Alien3 sets (written, absent dump, existing file kept or replaced, wrong size or hash, Saves/).
 mod common;
-use plugin::flow::{self, Reply, COMMON};
+use plugin::flow::{self, Pending, Reply, ASK_REPLACE, COMMON, KEEP, REPLACE};
 use plugin::rom::{self, Crash, State, WriteError};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -256,11 +257,14 @@ fn flow_removes_only_its_own_stale_temporary_files() {
     let root = fake_card();
     let c = root.join(COMMON);
     fs::write(c.join("spidman_tiles.bin.tmp"), b"partial").unwrap();
+    fs::write(c.join("alien3u_eeprom.bin.tmp"), b"partial").unwrap();
     fs::write(c.join("someone_else.bin.tmp"), b"not ours").unwrap();
+    fs::write(c.join("ga2u_eeprom.bin.tmp"), b"not ours either: ga2u has no factory EEPROM file").unwrap();
     let mut before = tree(&root);
     let (_, log) = run(&root);
-    assert!(log.contains("Removed spidman_tiles.bin.tmp"), "{log}");
+    assert!(log.contains("Removed spidman_tiles.bin.tmp") && log.contains("Removed alien3u_eeprom.bin.tmp"), "{log}");
     before.remove(&format!("{COMMON}/spidman_tiles.bin.tmp"));
+    before.remove(&format!("{COMMON}/alien3u_eeprom.bin.tmp"));
     assert_eq!(tree(&root), before);
 }
 
@@ -356,6 +360,7 @@ fn finished_images_are_checked_against_the_tested_sha256_and_length() {
         title: "odd",
         sets: "odd".into(),
         untested: true,
+        eeprom: None,
         parts: vec![(0x12345678, "p", 16)],
         images: vec![Image { kind: "main", steps: vec![Step::Part(0x12345678), Step::Fill(3, 0)], size: 16, sha256: None }],
     };
@@ -366,4 +371,263 @@ fn finished_images_are_checked_against_the_tested_sha256_and_length() {
     let b = rom::build(&ok, &found);
     let imgs = b.images.expect("an untested image of the right length is accepted");
     assert_eq!(imgs[0].2, rom::sha256_hex(&imgs[0].1));
+}
+
+// ---- the factory EEPROM file (<set>_eeprom.bin), with a synthetic set (no ROM data) ----
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// A synthetic set "a3x" shaped like an Alien3 set: one part per image (pseudo-random bytes; each image's "tested" SHA-256 is its
+/// part's) and a factory EEPROM (crc, name, sha) as given. Returns the set and the zip entries of its parts.
+fn a3x(eeprom: (u32, &'static str, &'static str)) -> (rom::Game, Vec<(String, Vec<u8>)>) {
+    use plugin::rom::{Game, Image, Step};
+    let (mut parts, mut images, mut entries) = (vec![], vec![], vec![]);
+    for (i, kind) in rom::ORDER.iter().enumerate() {
+        let d = common::bytes(900 + i as u64, 1000 + 300 * i);
+        let crc = crc32fast::hash(&d);
+        parts.push((crc, leak(format!("a3x-{kind}.ic{i}")), d.len()));
+        images.push(Image { kind, steps: vec![Step::Part(crc)], size: d.len(), sha256: Some(leak(rom::sha256_hex(&d))) });
+        entries.push((format!("{kind}.bin"), d));
+    }
+    let g = Game { id: "a3x", title: "Synthetic gun game", sets: "a3x".into(), untested: false, parts, images, eeprom: Some(eeprom) };
+    (g, entries)
+}
+
+/// The EEPROM dump of the synthetic set and the table entry that accepts it (CRC32 of the dump, SHA-256 of its swapped image).
+fn dump() -> (Vec<u8>, (u32, &'static str, &'static str)) {
+    let raw = common::bytes(950, rom::EEPROM_SIZE);
+    let e = (crc32fast::hash(&raw), "93c45_eeprom.ic76", leak(rom::sha256_hex(&rom::swap_words(&raw))));
+    (raw, e)
+}
+
+const A3X: [&str; 5] = ["a3x_main.bin", "a3x_tiles.bin", "a3x_sprites.bin", "a3x_sound.bin", "a3x_eeprom.bin"];
+
+fn a3x_zip(root: &Path, entries: &[(String, Vec<u8>)], raw: Option<&[u8]>) {
+    let mut e: Vec<(&str, &[u8])> = entries.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    if let Some(r) = raw {
+        e.push(("93c45_eeprom.ic76", r));
+    }
+    stored_zip(&root.join(COMMON).join("a3x.zip"), &e);
+}
+
+fn run_set(root: &Path, g: &rom::Game) -> (Option<Pending>, Reply, String) {
+    let mut log = String::new();
+    let (p, r) = flow::start_with(root, std::slice::from_ref(g), Crash::None, &mut |m| {
+        log.push_str(m);
+        log.push('\n')
+    });
+    (p, r, log)
+}
+
+fn answer(p: Pending, value: Option<&str>) -> String {
+    let mut log = String::new();
+    assert_eq!(flow::answer(p, ASK_REPLACE, value, &mut |m| {
+        log.push_str(m);
+        log.push('\n')
+    }), Reply::Exit);
+    log
+}
+
+/// The card's files that differ between two trees (any path).
+fn changed(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    keys.into_iter().filter(|k| before.get(*k) != after.get(*k)).cloned().collect()
+}
+
+fn in_common(names: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = names.iter().map(|n| format!("{COMMON}/{n}")).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn eeprom_is_written_word_swapped_next_to_the_images() {
+    let root = fake_card();
+    let (raw, e) = dump();
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, Some(&raw));
+    let before = tree(&root);
+    let (p, r, log) = run_set(&root, &g);
+    assert!(p.is_none() && r == Reply::Exit, "{log}");
+    let c = root.join(COMMON);
+    let img = fs::read(c.join("a3x_eeprom.bin")).unwrap();
+    assert_eq!(img, rom::swap_words(&raw));
+    assert_eq!(img.len(), 128);
+    assert!(img != raw && img[0] == raw[1] && img[1] == raw[0] && img[127] == raw[126], "word order swapped");
+    assert!(log.contains("Synthetic gun game: written and verified") && log.contains("a3x_eeprom.bin (128 bytes): the set's factory EEPROM, used only while the set has no save"), "{log}");
+    assert!(log.contains("Done."), "{log}");
+    let after = tree(&root);
+    assert_eq!(changed(&before, &after), in_common(&A3X), "only the four images and the EEPROM file are written");
+    assert!(no_tmps(&c));
+    // a second run: everything already in place, no question, nothing changes
+    let (p, _, log) = run_set(&root, &g);
+    assert!(p.is_none() && log.contains("already installed and verified") && log.contains("a3x_eeprom.bin: the set's factory EEPROM, already in place"), "{log}");
+    assert_eq!(tree(&root), after);
+}
+
+#[test]
+fn eeprom_dump_absent_is_a_note_not_a_failure() {
+    let root = fake_card();
+    let (_, e) = dump();
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, None);
+    let before = tree(&root);
+    let (p, r, log) = run_set(&root, &g);
+    assert!(p.is_none() && r == Reply::Exit, "{log}");
+    assert!(
+        log.contains(&format!("note: a3x: the set's factory EEPROM (93c45_eeprom.ic76, CRC32 {:08x}) was not found, a3x_eeprom.bin not written", e.0)),
+        "{log}"
+    );
+    assert!(log.contains("written and verified") && log.contains("Done.") && !log.contains("FAILED") && !log.contains("NOT"), "{log}");
+    assert!(!root.join(COMMON).join("a3x_eeprom.bin").exists());
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[..4]));
+}
+
+#[test]
+fn an_existing_eeprom_file_is_kept_unless_replacing_is_allowed() {
+    let root = fake_card();
+    let c = root.join(COMMON);
+    let (raw, e) = dump();
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, Some(&raw));
+    fs::write(c.join("a3x_eeprom.bin"), b"the user's own EEPROM file").unwrap();
+    let before = tree(&root);
+    // the images are written (nothing there); the different EEPROM file is asked about, naming only it
+    let (p, r, log) = run_set(&root, &g);
+    let Reply::Choice { name, query, choices } = r else { panic!("expected the replace question: {log}") };
+    assert_eq!((name.as_str(), choices), (ASK_REPLACE, vec![REPLACE.to_string(), KEEP.to_string()]));
+    assert!(query.contains("a3x_eeprom.bin") && !query.contains("a3x_main"), "{query}");
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[..4]), "{log}");
+    assert_eq!(fs::read(c.join("a3x_eeprom.bin")).unwrap(), b"the user's own EEPROM file");
+    // Keep (build_roms.py without --force): kept, with a note
+    let log = answer(p.unwrap(), Some(KEEP));
+    assert!(log.contains("a3x_eeprom.bin already present") && log.contains("kept") && log.contains("Done."), "{log}");
+    assert_eq!(fs::read(c.join("a3x_eeprom.bin")).unwrap(), b"the user's own EEPROM file");
+    // Kill: kept
+    let (p, _, _) = run_set(&root, &g);
+    let log = answer(p.unwrap(), None);
+    assert!(log.contains("Stopped"), "{log}");
+    assert_eq!(fs::read(c.join("a3x_eeprom.bin")).unwrap(), b"the user's own EEPROM file");
+    // Replace (--force): replaced with the verified image; nothing else changes
+    let mid = tree(&root);
+    let (p, _, _) = run_set(&root, &g);
+    let log = answer(p.unwrap(), Some(REPLACE));
+    assert!(log.contains("a3x_eeprom.bin (128 bytes): the set's factory EEPROM"), "{log}");
+    assert_eq!(fs::read(c.join("a3x_eeprom.bin")).unwrap(), rom::swap_words(&raw));
+    assert_eq!(changed(&mid, &tree(&root)), in_common(&A3X[4..]));
+    assert!(no_tmps(&c));
+}
+
+#[test]
+fn with_a_different_image_nothing_of_the_set_is_written_unless_replacing_is_allowed() {
+    // build_roms.py without --force refuses the whole set when an image exists, its EEPROM file included
+    let root = fake_card();
+    let c = root.join(COMMON);
+    let (raw, e) = dump();
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, Some(&raw));
+    fs::write(c.join("a3x_main.bin"), b"old main").unwrap();
+    let before = tree(&root);
+    let (p, r, log) = run_set(&root, &g);
+    let Reply::Choice { query, .. } = r else { panic!("expected the replace question: {log}") };
+    assert!(query.contains("a3x_main.bin") && !query.contains("a3x_eeprom.bin"), "{query}");
+    assert_eq!(tree(&root), before, "nothing written before the answer");
+    let log = answer(p.unwrap(), Some(KEEP));
+    assert!(log.contains("kept the existing files; nothing written for this game"), "{log}");
+    assert_eq!(tree(&root), before, "Keep: nothing of the set is written, the EEPROM file neither");
+    // both different: one question naming both; Replace writes all five
+    fs::write(c.join("a3x_eeprom.bin"), b"old eeprom").unwrap();
+    let before = tree(&root);
+    let (p, r, _) = run_set(&root, &g);
+    let Reply::Choice { query, .. } = r else { panic!("expected the replace question") };
+    assert!(query.contains("a3x_main.bin") && query.contains("a3x_eeprom.bin"), "{query}");
+    let log = answer(p.unwrap(), Some(REPLACE));
+    assert!(log.contains("written and verified") && log.contains("a3x_eeprom.bin (128 bytes)") && log.contains("Done."), "{log}");
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X));
+    assert_eq!(fs::read(c.join("a3x_eeprom.bin")).unwrap(), rom::swap_words(&raw));
+}
+
+#[test]
+fn an_eeprom_dump_of_the_wrong_size_or_hash_is_refused() {
+    // wrong size: a 130-byte file whose CRC32 is forged to the table's
+    let root = fake_card();
+    let c = root.join(COMMON);
+    let (_, e) = dump();
+    let long = common::part(960, 130, e.0);
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, Some(&long));
+    let before = tree(&root);
+    let (p, r, log) = run_set(&root, &g);
+    assert!(p.is_none() && r == Reply::Exit, "{log}");
+    assert!(log.contains("Synthetic gun game: factory EEPROM NOT written: a3x.zip:93c45_eeprom.ic76: 130 bytes, expected 128"), "{log}");
+    assert!(!c.join("a3x_eeprom.bin").exists());
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[..4]), "the images are written, the EEPROM file is not");
+    // ...and an existing EEPROM file is left as it is, without a question
+    fs::write(c.join("a3x_eeprom.bin"), b"existing").unwrap();
+    let before = tree(&root);
+    let (p, _, log) = run_set(&root, &g);
+    assert!(p.is_none() && log.contains("factory EEPROM NOT written"), "{log}");
+    assert_eq!(tree(&root), before);
+    // wrong hash: the right size and CRC32, but the table's SHA-256 is not that of the swapped image (here: of the unswapped dump)
+    let root = fake_card();
+    let (raw, e) = dump();
+    let (g, entries) = a3x((e.0, e.1, leak(rom::sha256_hex(&raw))));
+    a3x_zip(&root, &entries, Some(&raw));
+    let before = tree(&root);
+    let (p, _, log) = run_set(&root, &g);
+    assert!(p.is_none(), "{log}");
+    assert!(
+        log.contains(&format!("factory EEPROM NOT written: a3x_eeprom.bin: does not match the tested factory EEPROM image (sha256 {})", e.2)),
+        "{log}"
+    );
+    assert!(!root.join(COMMON).join("a3x_eeprom.bin").exists());
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[..4]));
+}
+
+#[test]
+fn the_eeprom_step_never_touches_saves_or_anything_outside_the_common_folder() {
+    let root = fake_card();
+    let c = root.join(COMMON);
+    let saves = root.join("Saves/segas32/mmnbass.System32");
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("a3x.sav"), b"the player's save").unwrap();
+    let (raw, e) = dump();
+    let (g, entries) = a3x(e);
+    a3x_zip(&root, &entries, Some(&raw));
+    // a link named like the EEPROM file, pointing into Saves/: never followed, never replaced
+    symlink(saves.join("a3x.sav"), c.join("a3x_eeprom.bin")).unwrap();
+    let before = tree(&root);
+    let (p, _, log) = run_set(&root, &g);
+    assert!(p.is_none() && log.contains("factory EEPROM FAILED") && log.contains("not a regular file"), "{log}");
+    assert_eq!(fs::read(saves.join("a3x.sav")).unwrap(), b"the player's save");
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[..4]));
+    // with Saves/ unreadable the run is the same: the plugin never reads it
+    fs::remove_file(c.join("a3x_eeprom.bin")).unwrap();
+    let before = tree(&root);
+    fs::set_permissions(root.join("Saves"), fs::Permissions::from_mode(0o000)).unwrap();
+    let (p, _, log) = run_set(&root, &g);
+    fs::set_permissions(root.join("Saves"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(p.is_none() && log.contains("a3x_eeprom.bin (128 bytes)"), "{log}");
+    assert_eq!(changed(&before, &tree(&root)), in_common(&A3X[4..]));
+    assert_eq!(fs::read(saves.join("a3x.sav")).unwrap(), b"the player's save");
+}
+
+/// The real table: an Alien3 zip whose parts are synthetic (forged CRC32, no ROM data) is refused by the tested SHA-256 of its
+/// images; nothing is written, its EEPROM file neither (the EEPROM step runs only once a set's images are in place).
+#[test]
+fn forged_alien3_parts_are_refused_and_no_eeprom_file_is_written() {
+    let root = fake_card();
+    let g = game("alien3");
+    let mut parts = g.parts.clone();
+    let (crc, name, _) = g.eeprom.unwrap();
+    parts.push((crc, name, rom::EEPROM_SIZE));
+    synthetic_zip(&root.join(COMMON).join("alien3.zip"), &parts, 970);
+    let before = tree(&root);
+    let (r, log) = run(&root);
+    assert_eq!(r, Reply::Exit);
+    assert!(log.contains("Alien3: The Gun (World): NOT built") && log.contains("does not match the tested image"), "{log}");
+    assert!(!log.contains("(US, Rev A)") && !log.contains("(Japan)") && !log.contains("eeprom"), "{log}");
+    assert_eq!(tree(&root), before);
 }

@@ -17,6 +17,7 @@ def step(st):
 print(json.dumps({"order": list(b.ORDER), "games": [
     {"id": gid, "title": g["title"], "sets": g["sets"], "untested": bool(g.get("untested", False)),
      "parts": [[c, n, s] for c, (n, s) in g["parts"].items()],
+     "eeprom": list(g["eeprom"]) if "eeprom" in g else None,
      "images": [[k, [step(st) for st in g["images"][k][0]], g["images"][k][1], g["images"][k][2]] for k in b.ORDER]}
     for gid, g in b.GAMES.items()]}))
 "#;
@@ -30,6 +31,7 @@ fn rust_tables() -> Value {
     json!({"order": rom::ORDER, "games": rom::all_games().iter().map(|g| json!({
         "id": g.id, "title": g.title, "sets": g.sets, "untested": g.untested,
         "parts": g.parts.iter().map(|(c, n, s)| json!([c, n, s])).collect::<Vec<_>>(),
+        "eeprom": g.eeprom.map(|(c, n, s)| json!([c, n, s])),
         "images": g.images.iter().map(|i| json!([i.kind, i.steps.iter().map(step).collect::<Vec<_>>(), i.size, i.sha256])).collect::<Vec<_>>(),
     })).collect::<Vec<_>>()})
 }
@@ -106,7 +108,7 @@ fn own_parts_equal_build_roms_py() {
 #[test]
 fn the_gate_excludes_exactly_the_prototype() {
     let ids: Vec<&str> = rom::games().iter().map(|g| g.id).collect();
-    let mut want = vec!["ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj"];
+    let mut want = vec!["ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj", "alien3", "alien3u", "alien3j"];
     if rom::INCLUDE_SONICP {
         want.insert(3, "sonicp");
     }
@@ -117,8 +119,15 @@ fn the_gate_excludes_exactly_the_prototype() {
         assert!(g.images.iter().all(|i| i.sha256.is_some()), "{}", g.id);
     }
     let names = rom::output_names();
-    assert_eq!(names.len(), want.len() * 4);
+    let eeproms = rom::games().iter().filter(|g| g.eeprom.is_some()).count();
+    assert_eq!(names.len(), want.len() * 4 + eeproms);
     assert_eq!(names.iter().any(|n| n.starts_with("sonicp_")), rom::INCLUDE_SONICP);
+    // exactly the three Alien3 sets have a factory EEPROM file, and it is among the names the plugin may write
+    let with: Vec<&str> = rom::all_games().iter().filter(|g| g.eeprom.is_some()).map(|g| g.id).collect();
+    assert_eq!(with, ["alien3", "alien3u", "alien3j"]);
+    for id in with {
+        assert!(names.contains(&rom::eeprom_name(id)), "{id}");
+    }
 }
 
 #[test]
@@ -133,5 +142,61 @@ fn interleave_rejects_unequal_parts_and_bad_maps() {
 fn thousands_matches_python() {
     for (n, s) in [(0, "0"), (999, "999"), (1000, "1,000"), (65536, "65,536"), (16777216, "16,777,216")] {
         assert_eq!(rom::thousands(n), s);
+    }
+}
+
+/// build_roms.py's own main() writes <set>_eeprom.bin from a synthetic 128-byte dump (its CRC32 forged to the table's; its SHA-256
+/// checks neutralised as in PY_BUILD, the images from random parts with forged CRCs): the plugin's word swap must give the same
+/// bytes, and its checks must accept exactly that image when the expected SHA-256 is the image's own.
+const PY_EEPROM: &str = r#"
+import importlib.util, sys, pathlib
+spec = importlib.util.spec_from_file_location("b", sys.argv[1]); b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+class Any(str):
+    def __eq__(self, o): return True
+    def __ne__(self, o): return False
+    __hash__ = str.__hash__
+class FakeSha:
+    def __init__(self, d): pass
+    def hexdigest(self): return Any("x")
+b.hashlib = type("H", (), {"sha256": FakeSha})
+sys.exit(b.main([sys.argv[2], "--out", sys.argv[3], "--game", sys.argv[4]]))
+"#;
+
+#[test]
+fn eeprom_byte_identical_to_python_on_synthetic_data() {
+    let g = rom::all_games().into_iter().find(|g| g.id == "alien3").unwrap();
+    let (crc, _, _) = g.eeprom.unwrap();
+    let d = common::workdir("eep-py");
+    let src = d.join("set");
+    let out = d.join("out");
+    std::fs::create_dir_all(&src).unwrap();
+    for (i, &(c, _, size)) in g.parts.iter().enumerate() {
+        std::fs::write(src.join(format!("{c:08x}.part")), common::part(500 + i as u64, size, c)).unwrap();
+    }
+    let raw = common::part(600, rom::EEPROM_SIZE, crc);
+    std::fs::write(src.join("eeprom.part"), &raw).unwrap();
+    let r = Command::new("python3").args(["-I", "-c", PY_EEPROM]).arg(common::build_roms_py()).arg(&src).arg(&out).arg("alien3").output().unwrap();
+    assert!(r.status.success(), "{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    let py = std::fs::read(out.join("alien3_eeprom.bin")).unwrap();
+    let rs = rom::swap_words(&raw);
+    assert!(py == rs, "the plugin's word swap differs from build_roms.py's");
+    assert_ne!(rs, raw);
+    assert_eq!(rom::eeprom_image(&raw, "x", "alien3_eeprom.bin", &rom::sha256_hex(&py)).unwrap(), py);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn eeprom_word_swap_and_checks() {
+    let raw: Vec<u8> = (0..rom::EEPROM_SIZE as u8).collect();
+    let img = rom::swap_words(&raw);
+    let want: Vec<u8> = (0..64u8).flat_map(|w| [2 * w + 1, 2 * w]).collect();
+    assert_eq!(img, want, "the two bytes of every 16-bit word are swapped");
+    let sha = rom::sha256_hex(&img);
+    assert_eq!(rom::eeprom_image(&raw, "z.zip:e", "x_eeprom.bin", &sha).unwrap(), img);
+    let e = rom::eeprom_image(&raw, "z.zip:e", "x_eeprom.bin", &rom::sha256_hex(&raw)).unwrap_err();
+    assert!(e.contains("does not match the tested factory EEPROM image") && e.contains(&sha), "{e}");
+    for n in [0, 127, 129, 256] {
+        let e = rom::eeprom_image(&vec![0; n], "z.zip:e", "x_eeprom.bin", &sha).unwrap_err();
+        assert_eq!(e, format!("z.zip:e: {n} bytes, expected 128"));
     }
 }

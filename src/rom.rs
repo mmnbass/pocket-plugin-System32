@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (the version with the regional sets and SegaSonic, sha256 1f633e71...). Same sets, parts, layouts,
-//! CRC32 matching, part checks and SHA-256 checks of every finished image. No ROM data is contained here: only part names,
-//! sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
+//! tool `build_roms.py` (the version with the regional sets, SegaSonic and Alien3, sha256 1bddfacc...). Same sets, parts, layouts,
+//! CRC32 matching, part checks and SHA-256 checks of every finished image, and the same factory EEPROM file of the Alien3 sets. No
+//! ROM data is contained here: only part names, sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
 //!
 //! Plain `std` only (no plugin API), so the same code runs in the plugin and in the native tests.
 
@@ -52,6 +52,9 @@ pub struct Game {
     pub parts: Vec<(u32, &'static str, usize)>,
     /// in ORDER
     pub images: Vec<Image>,
+    /// build_roms.py's "eeprom": (crc32, MAME name, sha256) of the set's factory EEPROM dump in MAME's set and the SHA-256 of the
+    /// `<set>_eeprom.bin` made from it (word order swapped), tested on hardware; None for a set without one
+    pub eeprom: Option<(u32, &'static str, &'static str)>,
 }
 
 pub const ORDER: [&str; 4] = ["main", "tiles", "sprites", "sound"];
@@ -103,7 +106,7 @@ fn clone(p: &Game, id: &'static str, title: &'static str, swap: &[(u32, u32, &'s
             Image { kind: i.kind, steps, size: i.size, sha256: Some(main_sha) }
         })
         .collect();
-    Game { id, title, sets: format!("{id} (a split set also needs its parent)"), untested: false, parts, images }
+    Game { id, title, sets: format!("{id} (a split set also needs its parent)"), untested: false, parts, images, eeprom: None }
 }
 
 /// Every set of build_roms.py's GAMES table, in its order (checked against it by tests/reference.rs), gated ones included.
@@ -114,6 +117,7 @@ pub fn all_games() -> Vec<Game> {
         title: "Golden Axe: The Revenge of Death Adder (US, Rev A)",
         sets: "ga2u (a split set also needs its parent ga2)".into(),
         untested: false,
+        eeprom: None,
         parts: vec![
             (0x87182FEA, "epr-14960a.ic17", 0x20000), (0xAB787CF4, "epr-14957a.ic8", 0x20000),
             (0x7293D5C3, "epr-15146a.ic18", 0x40000), (0x0DA61782, "epr-15145a.ic9", 0x40000),
@@ -160,6 +164,7 @@ pub fn all_games() -> Vec<Game> {
         title: "Spider-Man: The Videogame (World)",
         sets: "spidman".into(),
         untested: false,
+        eeprom: None,
         parts: vec![
             (0xD900219C, "epr-14307.ic13", 0x20000), (0x64379DC6, "epr-14306.ic7", 0x20000),
             (0x8A746C42, "epr-14281.ic14", 0x20000), (0x3C8148F7, "epr-14280.ic6", 0x20000),
@@ -210,6 +215,7 @@ pub fn all_games() -> Vec<Game> {
         title: "SegaSonic The Hedgehog (Japan, rev. C)",
         sets: "sonic".into(),
         untested: false,
+        eeprom: None,
         parts: vec![
             (0x25E3C27E, "epr-15787c.ic17", 0x20000), (0xEFE9524C, "epr-15786c.ic8", 0x20000),
             (0x65B06C25, "epr-15781c.ic18", 0x40000), (0x2DB66FD2, "epr-15780c.ic9", 0x40000),
@@ -259,6 +265,7 @@ pub fn all_games() -> Vec<Game> {
         title: "SegaSonic The Hedgehog (Japan, prototype)",
         sets: "sonicp".into(),
         untested: false,
+        eeprom: None,
         parts: vec![
             (0xDA05DCBB, "sonpg0.bin", 0x20000), (0xC57DC5C5, "sonpg1.bin", 0x20000),
             (0xA7DA7546, "sonpd0.bin", 0x40000), (0xC30E4C70, "sonpd1.bin", 0x40000),
@@ -333,7 +340,104 @@ pub fn all_games() -> Vec<Game> {
         &[(0xD900219C, 0x403CCDC9, "epr-14287.ic13"), (0x64379DC6, 0x5C2B4E2C, "epr-14286.ic7")],
         "1e891489743ce5613ee3d9347656a369d32082f538b25e314b774d599f216385",
     );
-    vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj]
+    let alien3 = alien3_set(
+        "alien3",
+        "Alien3: The Gun (World)",
+        "alien3",
+        (0xAC4591AA, "epr-15943.ic17"),
+        (0xA1E1D0EC, "epr-15942.ic8"),
+        (0x91B55BD0, "epr-15859a.ic36"),
+        "e68fa35023c79654682f58db673d7bd3066d4048221f937abbd44af0d40f549a",
+        "529bfdb413ffd0c8642fd3933956a0b9db059f4c4674d61ddf1a67f074b899f8",
+    );
+    let alien3u = alien3_set(
+        "alien3u",
+        "Alien3: The Gun (US, Rev A)",
+        "alien3u (a split set also needs its parent alien3)",
+        (0xBF8C257F, "epr-15941.ic17"),
+        (0x8840B51E, "epr-15940a.ic8"),
+        (0x91B55BD0, "epr-15859a.ic36"),
+        "ba748302dfd40dfb956478e04d8e63aa2fc7563479272b8cfbb742c824da5109",
+        "529bfdb413ffd0c8642fd3933956a0b9db059f4c4674d61ddf1a67f074b899f8",
+    );
+    let alien3j = alien3_set(
+        "alien3j",
+        "Alien3: The Gun (Japan)",
+        "alien3j (a split set also needs its parent alien3)",
+        (0xE970603F, "epr-15861.ic17"),
+        (0x9AF0D996, "epr-15860.ic8"),
+        (0x7EEDA800, "epr-15859.ic36"),
+        "7148a2e461ca3d5aee691dcf06c45d0a1c483e6a80200b5e377be331de73d502",
+        "0f343be337a89188c8d8f1f2514beae4072bbc4769af9872aed0fa101099e9b5",
+    );
+    vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj, alien3, alien3u, alien3j]
+}
+
+/// build_roms.py's _alien3(): Alien3: The Gun (MAME segas32.cpp ROM_START alien3 / alien3u / alien3j): two 256 KiB program EPROMs
+/// each loaded twice, the 1 MiB data pair byte-interleaved; sound program loaded four times, then three 1 MiB sample ROMs; tiles /
+/// sprites as Golden Axe. `ic17` / `ic8` / `ic36` = (crc, MAME name) of the set's own program and sound-program EPROMs; `main_sha` /
+/// `sound_sha` = the SHA-256 of the set's main / sound image tested on hardware; tiles and sprites are the same in all three sets.
+/// Every set has the same factory EEPROM (MAME's ROM_REGION16_BE "mainpcb:eeprom" dump).
+#[allow(clippy::too_many_arguments)]
+fn alien3_set(
+    id: &'static str,
+    title: &'static str,
+    sets: &'static str,
+    ic17: (u32, &'static str),
+    ic8: (u32, &'static str),
+    ic36: (u32, &'static str),
+    main_sha: &'static str,
+    sound_sha: &'static str,
+) -> Game {
+    use Step::Part;
+    let shared = [
+        (0xA6FADABE, "mpr-15855.ic18", 0x80000), (0xD1AEC392, "mpr-15854.ic9", 0x80000),
+        (0x2EB64C10, "mpr-15858.ic35", 0x100000), (0x915C56DF, "mpr-15857.ic34", 0x100000), (0xA5EF4F1F, "mpr-15856.ic24", 0x100000),
+        (0x9D36B645, "mpr-15863.ic14", 0x200000), (0x9E277D25, "mpr-15862.ic5", 0x200000),
+        (0x58207157, "mpr-15864.ic32", 0x200000), (0x9C53732C, "mpr-15866.ic30", 0x200000),
+        (0x62D556E8, "mpr-15868.ic28", 0x200000), (0xD31C0400, "mpr-15870.ic26", 0x200000),
+        (0xDD64F87B, "mpr-15865.ic31", 0x200000), (0x8CF9CB11, "mpr-15867.ic29", 0x200000),
+        (0xDD4B137F, "mpr-15869.ic27", 0x200000), (0x58EB10AE, "mpr-15871.ic25", 0x200000),
+    ];
+    let mut parts = vec![(ic17.0, ic17.1, 0x40000), (ic8.0, ic8.1, 0x40000), (ic36.0, ic36.1, 0x40000)];
+    parts.extend(shared);
+    Game {
+        id,
+        title,
+        sets: sets.into(),
+        untested: false,
+        eeprom: Some((0x6E1D9DF3, "93c45_eeprom.ic76", "f00aca084db796c1490d86151ac835bbbc9270eb6102c71af5bbaf50de55f901")),
+        parts,
+        images: vec![
+            img(
+                "main",
+                cat(vec![rep(Part(ic17.0), 2), rep(Part(ic8.0), 2), vec![inter(16, &[(0xA6FADABE, "01"), (0xD1AEC392, "10")])]]),
+                0x200000,
+                Some(main_sha),
+            ),
+            img(
+                "tiles",
+                vec![inter(16, &[(0x9D36B645, "01"), (0x9E277D25, "10")])],
+                0x400000,
+                Some("3dd8379d78f0e71d6ccc9c8720859a76e1f5121a87b2a836a24dc49cf484fb99"),
+            ),
+            img(
+                "sprites",
+                vec![
+                    inter(64, &[(0x58207157, "00000021"), (0x9C53732C, "00002100"), (0x62D556E8, "00210000"), (0xD31C0400, "21000000")]),
+                    inter(64, &[(0xDD64F87B, "00000021"), (0x8CF9CB11, "00002100"), (0xDD4B137F, "00210000"), (0x58EB10AE, "21000000")]),
+                ],
+                0x1000000,
+                Some("80eca287d0b327f5bcc80aebbfd8baf14c1fe767bf724617295a766e6f47953e"),
+            ),
+            img(
+                "sound",
+                cat(vec![rep(Part(ic36.0), 4), vec![Part(0x2EB64C10), Part(0x915C56DF), Part(0xA5EF4F1F)]]),
+                0x400000,
+                Some(sound_sha),
+            ),
+        ],
+    }
 }
 
 /// The sets the plugin builds: all_games() without the gated ones (see INCLUDE_SONICP).
@@ -563,9 +667,40 @@ pub fn state(dir: &Path, name: &str, sha: &str) -> io::Result<State> {
     }
 }
 
-/// All file names this builder may ever write, and their temporary names.
+/// All file names this builder may ever write (the four images of every included set and the factory EEPROM file of each set that
+/// has one), and their temporary names.
 pub fn output_names() -> Vec<String> {
-    games().iter().flat_map(|g| ORDER.iter().map(move |k| format!("{}_{k}.bin", g.id))).collect()
+    games()
+        .iter()
+        .flat_map(|g| ORDER.iter().map(move |k| format!("{}_{k}.bin", g.id)).chain(g.eeprom.map(|_| eeprom_name(g.id))))
+        .collect()
+}
+
+/// The size of the factory EEPROM dump (a 93C45: 64 words of 16 bits).
+pub const EEPROM_SIZE: usize = 128;
+
+/// The factory EEPROM file of set `id` (next to its images).
+pub fn eeprom_name(id: &str) -> String {
+    format!("{id}_eeprom.bin")
+}
+
+/// MAME's ROM_REGION16_BE dump -> the core's (MAME nvram) word order: the two bytes of every 16-bit word swapped.
+pub fn swap_words(raw: &[u8]) -> Vec<u8> {
+    raw.chunks(2).flat_map(|w| w.iter().rev().copied()).collect()
+}
+
+/// build_roms.py's EEPROM checks: the dump (`raw`, read from `source`) must be exactly EEPROM_SIZE bytes, and its word-swapped image
+/// must match `sha` (the SHA-256 of the tested `name`). Returns the image to write.
+pub fn eeprom_image(raw: &[u8], source: &str, name: &str, sha: &str) -> Result<Vec<u8>, String> {
+    if raw.len() != EEPROM_SIZE {
+        return Err(format!("{source}: {} bytes, expected {EEPROM_SIZE}", raw.len()));
+    }
+    let img = swap_words(raw);
+    let h = sha256_hex(&img);
+    if h != sha {
+        return Err(format!("{name}: does not match the tested factory EEPROM image (sha256 {h})"));
+    }
+    Ok(img)
 }
 
 pub fn tmp_name(name: &str) -> String {

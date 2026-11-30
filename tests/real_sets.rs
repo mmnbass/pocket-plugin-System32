@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The plugin's flow (native, no wasm) on fake SD cards holding the user's own MAME sets, against build_roms.py run on the same
-//! zips and against the expected images. Needs the private config of the e2e harness (see e2e/src/main.rs); without
-//! S32_REAL_CONFIG the test says so and does nothing. ROM data never goes into this repository: work files are under target/.
+//! zips and against the expected images (for the Alien3 sets also their factory EEPROM files `<set>_eeprom.bin`). Needs the
+//! private config of the e2e harness (see e2e/src/main.rs); without S32_REAL_CONFIG the test says so and does nothing. ROM data
+//! never goes into this repository: work files are under target/.
 mod common;
 use plugin::flow::{self, COMMON};
 use plugin::rom::{self, Crash};
@@ -32,7 +33,7 @@ fn real_sets_byte_identical_to_build_roms_py() {
     let refs = cfg["refs"].as_object().unwrap();
     let mut cases: Vec<(String, Vec<PathBuf>)> = zips.iter().map(|(k, p)| (k.clone(), vec![p.clone()])).collect();
     cases.push(("all".into(), zips.iter().map(|z| z.1.clone()).collect()));
-    let mut checked = 0;
+    let (mut checked, mut eeproms) = (0, 0);
     for (tag, zs) in cases {
         let work = common::workdir(&format!("real-{tag}"));
         let card = work.join("card");
@@ -63,11 +64,12 @@ fn real_sets_byte_identical_to_build_roms_py() {
             let r = refs.get(n).unwrap_or_else(|| panic!("no expected image for {n} in the config"));
             assert!(b == fs::read(r.as_str().unwrap()).unwrap(), "{tag}: {n} differs from the expected image");
             checked += 1;
+            eeproms += n.ends_with("_eeprom.bin") as usize;
         }
         for n in py_names.iter().filter(|n| !want.contains(n)) {
             assert!(log.contains("not supported by this version"), "{tag}: {n} gated but not named\n{log}");
         }
         fs::remove_dir_all(&work).unwrap();
     }
-    eprintln!("real_sets: {checked} images byte-identical to build_roms.py and to the expected images");
+    eprintln!("real_sets: {checked} files ({eeproms} of them factory EEPROM files) byte-identical to build_roms.py and to the expected images");
 }
