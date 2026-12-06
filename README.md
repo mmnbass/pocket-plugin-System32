@@ -1,5 +1,7 @@
 # Sega System 32 ROMs (plugin for pupdate and Pocket Sync)
 
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/mmnbass)
+
 Builds the ROM images for the [Sega System 32 core for Analogue Pocket](https://github.com/mmnbass/openfpga-System32)
 (`mmnbass.System32`) from your own MAME ROM sets, directly on the SD card.
 
@@ -147,6 +149,10 @@ S32_BUILD_ROMS=/path/to/build_roms.py cargo test -p system32-roms
 `sonicp` is built since 0.2.0 (core 0.2.0 runs it on hardware); its four images are checked against the hardware-tested SHA-256
 like every other set. The compile-time constant `INCLUDE_SONICP` in `src/rom.rs` (now `true`) can gate it again: the plugin then
 recognises the set, says it is not supported, and writes nothing for it (the native tests follow the constant).
+
+## Support
+
+This plugin, like the Sega System 32 core, is free and open source, and always will be. If you enjoy it and would like to support its development, you can do so on [Ko-fi](https://ko-fi.com/mmnbass). Donations are entirely optional; bug reports and hardware test results are just as welcome.
 
 ## Licence
 
