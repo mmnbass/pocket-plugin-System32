@@ -7,7 +7,8 @@
 //!     cargo run -p e2e --release -- <plugin.wasm> <config.json>
 //!
 //! config.json (private, never committed): {"build_roms": path, "ga2u_zip": path, "spidman_zip": path,
-//! "zips": {MAME set: path of its zip}, "refs": {image name: path of the expected image}}
+//! "zips": {MAME set: path of its zip}, "refs": {image name: path of the expected image},
+//! "cases": [{"tag": name, "zips": [keys of "zips"], "builds": [the sets those zips build]}] (optional; for the sets added in 0.4.0)}
 //! Work files go under target/e2e-work and are deleted at the end. No ROM data is written anywhere else.
 
 use extism::{host_fn, Manifest, PluginBuilder, UserData, Wasm, PTR};
@@ -232,7 +233,13 @@ fn names_of(sets: &[&str]) -> Vec<String> {
 }
 
 /// Every set of build_roms.py (gated sets included).
-const ALL_SETS: [&str; 11] = ["ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj", "alien3", "alien3u", "alien3j"];
+const ALL_SETS: [&str; 21] = [
+    "ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj", "svf", "svs", "jleague", "jleagueo", "darkedge",
+    "darkedgej", "brival", "brivalj", "dbzvrvs", "svfo", "alien3", "alien3u", "alien3j",
+];
+
+/// The sets of 0.3.0 (their images on a card are left alone by an upgrade).
+const SETS_030: [&str; 11] = ["ga2u", "spidman", "sonic", "sonicp", "ga2", "ga2j", "spidmanu", "spidmanj", "alien3", "alien3u", "alien3j"];
 
 fn choice(r: &Run) -> bool {
     r.messages.first().map(|m| m.get("Choice").is_some()).unwrap_or(false)
@@ -303,7 +310,20 @@ fn main() {
             None => println!("SKIP t16-{set}: no {set} zip in the config"),
         }
     }
-    let included: Vec<&str> = ALL_SETS.into_iter().filter(|s| zmap.contains_key(*s)).collect();   // every set (the prototype too, since 0.2.0)
+    // the sets added in 0.4.0: what each of the user's own zips builds depends on what it holds (merged / split / non-merged), so the
+    // private config lists it: "cases": [{"tag": t, "zips": [keys of "zips"], "builds": [sets]}]
+    for k in cfg["cases"].as_array().cloned().unwrap_or_default() {
+        let tag = k["tag"].as_str().unwrap().to_string();
+        let keys: Vec<&str> = k["zips"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let builds: Vec<&str> = k["builds"].as_array().unwrap().iter().map(|v| ALL_SETS.into_iter().find(|s| *s == v.as_str().unwrap()).expect("a set of ALL_SETS")).collect();
+        match keys.iter().map(|z| zmap.get(*z).cloned()).collect::<Option<Vec<PathBuf>>>() {
+            Some(zs) => cases.push((format!("t16-{tag}"), zs, builds)),
+            None => println!("SKIP t16-{tag}: a zip of {keys:?} is not in the config"),
+        }
+    }
+    // with every zip: every set that some zip builds (the prototype too, since 0.2.0)
+    let included: Vec<&str> =
+        ALL_SETS.into_iter().filter(|s| zmap.contains_key(*s) || cases.iter().any(|c| c.2.contains(s))).collect();
     cases.push(("t17-all".into(), zmap.values().cloned().collect(), included.clone()));
     for (tag, zips, sets) in &cases {
         let card = c.card(tag);
@@ -615,6 +635,41 @@ fn main() {
     fs::create_dir_all(&empty).unwrap();
     let r = c.run(&empty, &[]);
     c.check("t15b: no core installed -> told to install it, nothing created", r.log.contains("Install the Sega System 32 core first") && tree(&empty).is_empty(), &r.log);
+
+    // 26: upgrade from 0.3.0: a card already holding the 0.3.0 sets' verified files (and saves and settings), every zip present ->
+    // those files untouched (contents and modification times), only the sets added since are written, nothing else changes
+    let old: Vec<&str> = included.iter().copied().filter(|s| SETS_030.contains(s)).collect();
+    let new: Vec<&str> = included.iter().copied().filter(|s| !SETS_030.contains(s)).collect();
+    if !new.is_empty() {
+        let card = c.card("t26");
+        put(&card, &zmap.values().map(|z| z.as_path()).collect::<Vec<_>>());
+        let d = card.join(COMMON);
+        let old_names = names_of(&old);
+        for n in &old_names {
+            fs::write(d.join(n), c.refs.get(n).unwrap_or_else(|| panic!("no expected image for {n}"))).unwrap();
+        }
+        fs::create_dir_all(card.join("Settings/mmnbass.System32")).unwrap();
+        fs::write(card.join("Settings/mmnbass.System32/settings.json"), b"{\"settings\": 1}").unwrap();
+        let mtimes = |names: &[String]| -> Vec<std::time::SystemTime> { names.iter().map(|n| fs::metadata(d.join(n)).unwrap().modified().unwrap()).collect() };
+        let t0 = mtimes(&old_names);
+        let before = tree(&card);
+        let r = c.run(&card, &[]);
+        let new_names = names_of(&new);
+        let nr: Vec<&str> = new_names.iter().map(|n| n.as_str()).collect();
+        c.check(
+            &format!("t26: upgrade, {} sets' files present -> untouched (bytes, mtimes), {} new sets written == expected, nothing else changed ({:.1} s)", old.len(), new.len(), r.secs),
+            !choice(&r)
+                && mtimes(&old_names) == t0
+                && old_names.iter().all(|n| before.get(&format!("{COMMON}/{n}")) == fs::read(d.join(n)).ok().as_ref())
+                && c.not_ref(&d, &nr).is_empty()
+                && only_changed(&before, &tree(&card), &nr).is_ok()
+                && r.log.matches("already installed and verified").count() == old.len()
+                && r.log.matches("written and verified").count() == new.len(),
+            &r.log,
+        );
+    } else {
+        println!("SKIP t26: no set added since 0.3.0 among the config's zips");
+    }
 
     println!(
         "PLUGIN E2E (extism {}): {} ({} / {})",

@@ -1,6 +1,6 @@
 {
   "name": "Sega System 32 ROMs",
-  "description": "Builds the ROM images for the Sega System 32 core (mmnbass.System32: Golden Axe: The Revenge of Death Adder, Spider-Man: The Videogame, SegaSonic The Hedgehog, Alien3: The Gun) from your own MAME ROM sets. Put the set zips in Assets/segas32/common on the SD card and run the plugin. It contains no ROM data and uses no network.",
+  "description": "Builds the ROM images for the Sega System 32 core (mmnbass.System32: Golden Axe: The Revenge of Death Adder, Spider-Man: The Videogame, SegaSonic The Hedgehog, Alien3: The Gun, Super Visual Football / Soccer, The J.League 1994, Dark Edge, Burning Rival, Dragon Ball Z: V.R. V.S.) from your own MAME ROM sets. Put the set zips in Assets/segas32/common on the SD card and run the plugin. It contains no ROM data and uses no network.",
   "logo_url": "https://raw.githubusercontent.com/mmnbass/pocket-plugin-System32/main/logo.png",
   "allowed_hosts": []
 }

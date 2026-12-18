@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (the version with the regional sets, SegaSonic and Alien3, sha256 1bddfacc...). Same sets, parts, layouts,
+//! tool `build_roms.py` (the version of core 0.4.0, 21 sets, sha256 5be77ee8...). Same sets, parts, layouts,
 //! CRC32 matching, part checks and SHA-256 checks of every finished image, and the same factory EEPROM file of the Alien3 sets. No
 //! ROM data is contained here: only part names, sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
 //!
@@ -370,8 +370,14 @@ pub fn all_games() -> Vec<Game> {
         "7148a2e461ca3d5aee691dcf06c45d0a1c483e6a80200b5e377be331de73d502",
         "0f343be337a89188c8d8f1f2514beae4072bbc4769af9872aed0fa101099e9b5",
     );
-    vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj, alien3, alien3u, alien3j]
+    let mut v = vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj];
+    v.extend(sets_040());
+    v.extend([alien3, alien3u, alien3j]);
+    v
 }
+
+// The sets added in 0.4.0 (generated from build_roms.py by tools/gen_sets.py).
+include!("sets_040.rs");
 
 /// build_roms.py's _alien3(): Alien3: The Gun (MAME segas32.cpp ROM_START alien3 / alien3u / alien3j): two 256 KiB program EPROMs
 /// each loaded twice, the 1 MiB data pair byte-interleaved; sound program loaded four times, then three 1 MiB sample ROMs; tiles /

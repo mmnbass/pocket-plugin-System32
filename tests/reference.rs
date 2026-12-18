@@ -108,7 +108,10 @@ fn own_parts_equal_build_roms_py() {
 #[test]
 fn the_gate_excludes_exactly_the_prototype() {
     let ids: Vec<&str> = rom::games().iter().map(|g| g.id).collect();
-    let mut want = vec!["ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj", "alien3", "alien3u", "alien3j"];
+    let mut want = vec![
+        "ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj", "svf", "svs", "jleague", "jleagueo", "darkedge", "darkedgej",
+        "brival", "brivalj", "dbzvrvs", "svfo", "alien3", "alien3u", "alien3j",
+    ];
     if rom::INCLUDE_SONICP {
         want.insert(3, "sonicp");
     }

@@ -57,9 +57,11 @@ fn set_names() -> String {
 fn help() -> String {
     format!(
         "How to use: copy your MAME ROM set zips into {COMMON} on the SD card (Golden Axe: The Revenge of Death Adder: ga2, ga2u or \
-         ga2j; Spider-Man: The Videogame: spidman, spidmanu or spidmanj; SegaSonic The Hedgehog: sonic; Alien3: The Gun: \
-         alien3, alien3u or alien3j; a split regional set also needs its parent zip, ga2.zip, spidman.zip or alien3.zip; merged and \
-         non-merged sets work too), then run this plugin again. ROMs are not included with the core or this plugin."
+         ga2j; Spider-Man: The Videogame: spidman, spidmanu or spidmanj; SegaSonic The Hedgehog: sonic or sonicp; Alien3: The Gun: \
+         alien3, alien3u or alien3j; Super Visual Football / Soccer: svf, svfo or svs; The J.League 1994: jleague or jleagueo; Dark \
+         Edge: darkedge or darkedgej; Burning Rival: brival or brivalj; Dragon Ball Z: V.R. V.S.: dbzvrvs; a split regional set also \
+         needs its parent zip, ga2.zip, spidman.zip, alien3.zip, svf.zip, darkedge.zip or brival.zip; merged and non-merged sets work \
+         too), then run this plugin again. ROMs are not included with the core or this plugin."
     )
 }
 

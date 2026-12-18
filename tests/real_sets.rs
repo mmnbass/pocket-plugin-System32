@@ -31,7 +31,15 @@ fn real_sets_byte_identical_to_build_roms_py() {
     let zips: Vec<(String, PathBuf)> =
         cfg["zips"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), PathBuf::from(v.as_str().unwrap()))).collect();
     let refs = cfg["refs"].as_object().unwrap();
-    let mut cases: Vec<(String, Vec<PathBuf>)> = zips.iter().map(|(k, p)| (k.clone(), vec![p.clone()])).collect();
+    // each zip alone, except those the config groups (a split set with its parent): those as grouped ("cases", see e2e/src/main.rs)
+    let groups: Vec<(String, Vec<String>)> = cfg["cases"]
+        .as_array()
+        .map(|a| a.iter().map(|c| (c["tag"].as_str().unwrap().to_string(), c["zips"].as_array().unwrap().iter().map(|z| z.as_str().unwrap().to_string()).collect())).collect())
+        .unwrap_or_default();
+    let path = |k: &str| zips.iter().find(|z| z.0 == k).unwrap_or_else(|| panic!("case zip {k} not in the config")).1.clone();
+    let mut cases: Vec<(String, Vec<PathBuf>)> =
+        zips.iter().filter(|(k, _)| !groups.iter().any(|g| g.1.contains(k))).map(|(k, p)| (k.clone(), vec![p.clone()])).collect();
+    cases.extend(groups.iter().map(|(t, ks)| (t.replace('+', "-"), ks.iter().map(|k| path(k)).collect())));
     cases.push(("all".into(), zips.iter().map(|z| z.1.clone()).collect()));
     let (mut checked, mut eeproms) = (0, 0);
     for (tag, zs) in cases {
