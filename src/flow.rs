@@ -148,7 +148,14 @@ pub fn start(root: &Path, crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pe
 pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pending>, Reply) {
     out(&format!("Sega System 32 ROMs {VERSION}: builds the ROM images of the Sega System 32 core (mmnbass.System32) from your own MAME ROM sets."));
     let dir = root.join(COMMON);
-    if !std::fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+    // every component below the card's root (Assets, segas32, common) must be a real folder, never a link: the plugin writes only
+    // inside the card's own Assets/segas32/common
+    let mut p = root.to_path_buf();
+    let real = Path::new(COMMON).components().all(|c| {
+        p.push(c);
+        std::fs::symlink_metadata(&p).map(|m| m.file_type().is_dir()).unwrap_or(false)
+    });
+    if !real {
         out(&format!("There is no {COMMON} folder on the SD card. Install the Sega System 32 core first (merge its zip onto the card)."));
         out(&help());
         return (None, Reply::Exit);
@@ -235,6 +242,9 @@ pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&
             }
         };
         if in_place {
+            reconstruction_note(g.id, out);
+        }
+        if in_place {
             if let Some(e) = eeprom_step(&dir, g.title, eeprom, false, out) {
                 pending.push(PendingGame { title: g.title.to_string(), images: None, eeprom: e });
             }
@@ -271,6 +281,16 @@ pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&
     (None, Reply::Exit)
 }
 
+/// The notice that a set's variant images (rom::variants) are reconstructions, after its images are in place.
+fn reconstruction_note(id: &str, out: &mut dyn FnMut(&str)) {
+    for v in rom::variants(id) {
+        out(&format!(
+            "  {id}_{}.bin: {}: a reconstruction from the {id} set, not a dump of an official release (English text, the original Japanese voices)",
+            v.kind, v.title
+        ));
+    }
+}
+
 /// The answer to the replace question (or a Kill when `answer` is None).
 pub fn answer(p: Pending, name: &str, answer: Option<&str>, out: &mut dyn FnMut(&str)) -> Reply {
     match (name, answer) {
@@ -286,6 +306,9 @@ pub fn answer(p: Pending, name: &str, answer: Option<&str>, out: &mut dyn FnMut(
                     None => true,
                 };
                 if in_place {
+                    if let Some(id) = rom::games().iter().find(|x| x.title == g.title).map(|x| x.id) {
+                        reconstruction_note(id, out);
+                    }
                     eeprom_step(&p.dir, &g.title, g.eeprom, true, out);
                 }
             }

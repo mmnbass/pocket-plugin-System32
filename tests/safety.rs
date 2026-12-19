@@ -631,3 +631,89 @@ fn forged_alien3_parts_are_refused_and_no_eeprom_file_is_written() {
     assert!(!log.contains("(US, Rev A)") && !log.contains("(Japan)") && !log.contains("eeprom"), "{log}");
     assert_eq!(tree(&root), before);
 }
+
+/// A set with variants (sonic, synthetic parts, no ROM data): when a variant image cannot be made, or comes out other than expected,
+/// the whole set is refused (no images at all), so nothing of the set is written.
+#[test]
+fn a_failing_variant_refuses_the_whole_set() {
+    let mut g = game("sonic");
+    let found: std::collections::HashMap<u32, rom::Found> = g
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, &(crc, name, size))| (crc, rom::Found { data: common::part(300 + i as u64, size, crc), source: name.to_string() }))
+        .collect();
+    for i in g.images.iter_mut() {
+        i.sha256 = None;
+    }
+    // main image other than the tested one: refused
+    let b = rom::build(&g, &found);
+    assert!(b.images.is_none() && b.wrong.iter().any(|w| w.contains("sonic_en_main.bin") && w.contains("not the tested one")), "{:?}", b.wrong);
+    // the synthetic main declared tested: the patches apply, but the result is not the expected variant image: refused
+    let main = rom::assemble(&g.images[0], &found).unwrap();
+    let sha: &'static str = Box::leak(rom::sha256_hex(&main).into_boxed_str());
+    g.images[0].sha256 = Some(sha);
+    let b = rom::build(&g, &found);
+    assert!(b.images.is_none() && b.wrong.iter().any(|w| w.contains("does not match the expected image")), "{:?}", b.wrong);
+    assert!(rom::patch_main("sonic", Some(sha), &main, &[(usize::MAX, "00")]).is_err(), "offset overflow is refused, no panic");
+    assert!(rom::patch_main("sonic", Some(sha), &main, &[(0x2640, "00")]).is_err(), "protection window");
+}
+
+/// A link named like a temporary file is never followed: the write fails, the link and its target are unchanged.
+#[test]
+fn a_link_at_a_temporary_name_is_never_written_through() {
+    let d = common::workdir("tmplink");
+    let outside = common::workdir("tmplink-outside");
+    fs::write(outside.join("precious.bin"), b"keep me").unwrap();
+    symlink(outside.join("precious.bin"), d.join("ga2u_main.bin.tmp")).unwrap();
+    symlink(outside.join("absent.bin"), d.join("ga2u_tiles.bin.tmp")).unwrap();
+    let imgs = images(7);
+    assert!(matches!(rom::write_game(&d, &imgs, false, Crash::None), Err(WriteError::Failed { .. })));
+    assert_eq!(fs::read(outside.join("precious.bin")).unwrap(), b"keep me");
+    assert!(fs::symlink_metadata(d.join("ga2u_main.bin.tmp")).unwrap().file_type().is_symlink());
+    fs::remove_file(d.join("ga2u_main.bin.tmp")).unwrap();
+    assert!(matches!(rom::write_game(&d, &imgs, false, Crash::None), Err(WriteError::Failed { .. })), "dangling link too");
+    assert!(!outside.join("absent.bin").exists());
+    assert!(NAMES.iter().all(|n| !d.join(n).exists()));
+}
+
+/// A link anywhere in Assets/segas32/common (here: segas32 is a link to a folder elsewhere) is refused: nothing is read or written there.
+#[test]
+fn a_linked_folder_above_common_is_refused() {
+    let root = common::workdir("card-linked");
+    let outside = common::workdir("card-linked-outside");
+    fs::create_dir_all(outside.join("common")).unwrap();
+    fs::write(outside.join("common/README.txt"), b"elsewhere").unwrap();
+    fs::create_dir_all(root.join("Assets")).unwrap();
+    symlink(&outside, root.join("Assets/segas32")).unwrap();
+    let g = game("ga2u");
+    synthetic_zip(&outside.join("common/ga2u.zip"), &g.parts, 400);
+    let (before, before_out) = (tree(&root), tree(&outside));
+    let (r, log) = run(&root);
+    assert_eq!(r, Reply::Exit);
+    assert!(log.contains("There is no"), "{log}");
+    assert_eq!((tree(&root), tree(&outside)), (before, before_out));
+}
+
+/// Through the plugin flow: a set whose variant image cannot be made (sonic, synthetic parts) is reported NOT built and the card is
+/// unchanged (none of its six files is written).
+#[test]
+fn flow_writes_nothing_of_a_set_whose_variant_fails() {
+    let root = fake_card();
+    let mut all = rom::all_games();
+    let s = all.iter_mut().find(|g| g.id == "sonic").unwrap();
+    for i in s.images.iter_mut() {
+        i.sha256 = None;
+    }
+    let parts = s.parts.clone();
+    synthetic_zip(&root.join(COMMON).join("sonic.zip"), &parts, 500);
+    let before = tree(&root);
+    let mut log = String::new();
+    let (p, r) = flow::start_with(&root, &all, Crash::None, &mut |m| {
+        log.push_str(m);
+        log.push('\n')
+    });
+    assert!(p.is_none() && r == Reply::Exit);
+    assert!(log.contains("NOT built") && log.contains("sonic_en_main.bin"), "{log}");
+    assert_eq!(tree(&root), before);
+}

@@ -18,7 +18,9 @@ print(json.dumps({"order": list(b.ORDER), "games": [
     {"id": gid, "title": g["title"], "sets": g["sets"], "untested": bool(g.get("untested", False)),
      "parts": [[c, n, s] for c, (n, s) in g["parts"].items()],
      "eeprom": list(g["eeprom"]) if "eeprom" in g else None,
-     "images": [[k, [step(st) for st in g["images"][k][0]], g["images"][k][1], g["images"][k][2]] for k in b.ORDER]}
+     "images": [[k, [step(st) for st in g["images"][k][0]], g["images"][k][1], g["images"][k][2]] for k in b.ORDER],
+     "variants": [[k, t, [[o, h] for o, h in p], s] for k, (t, p, s) in g.get("variants", {}).items()],
+     "protected": list(g["protected"]) if "protected" in g else None}
     for gid, g in b.GAMES.items()]}))
 "#;
 
@@ -33,6 +35,8 @@ fn rust_tables() -> Value {
         "parts": g.parts.iter().map(|(c, n, s)| json!([c, n, s])).collect::<Vec<_>>(),
         "eeprom": g.eeprom.map(|(c, n, s)| json!([c, n, s])),
         "images": g.images.iter().map(|i| json!([i.kind, i.steps.iter().map(step).collect::<Vec<_>>(), i.size, i.sha256])).collect::<Vec<_>>(),
+        "variants": rom::variants(g.id).iter().map(|v| json!([v.kind, v.title, v.patches.iter().map(|(o, h)| json!([o, h])).collect::<Vec<_>>(), v.sha256])).collect::<Vec<_>>(),
+        "protected": rom::protected(g.id).map(|(a, b)| json!([a, b])),
     })).collect::<Vec<_>>()})
 }
 
@@ -41,6 +45,10 @@ fn tables_equal_build_roms_py() {
     let out = Command::new("python3").args(["-I", "-c", DUMP]).arg(common::build_roms_py()).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let py: Value = serde_json::from_slice(&out.stdout).unwrap();
+    if let Ok(d) = std::env::var("S32_TABLES_DUMP") {
+        std::fs::write(format!("{d}/rust.json"), serde_json::to_string_pretty(&rust_tables()).unwrap()).unwrap();
+        std::fs::write(format!("{d}/py.json"), serde_json::to_string_pretty(&py).unwrap()).unwrap();
+    }
     assert_eq!(rust_tables(), py, "the plugin's tables differ from build_roms.py's GAMES");
 }
 
@@ -123,7 +131,10 @@ fn the_gate_excludes_exactly_the_prototype() {
     }
     let names = rom::output_names();
     let eeproms = rom::games().iter().filter(|g| g.eeprom.is_some()).count();
-    assert_eq!(names.len(), want.len() * 4 + eeproms);
+    let variants: usize = rom::games().iter().map(|g| rom::variants(g.id).len()).sum();
+    assert_eq!(variants, 2);
+    assert_eq!(names.len(), want.len() * 4 + eeproms + variants);
+    assert!(names.contains(&"sonic_en_main.bin".to_string()) && names.contains(&"sonic_enr_main.bin".to_string()));
     assert_eq!(names.iter().any(|n| n.starts_with("sonicp_")), rom::INCLUDE_SONICP);
     // exactly the three Alien3 sets have a factory EEPROM file, and it is among the names the plugin may write
     let with: Vec<&str> = rom::all_games().iter().filter(|g| g.eeprom.is_some()).map(|g| g.id).collect();

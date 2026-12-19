@@ -16,6 +16,7 @@ Builds the ROM images for the [Sega System 32 core for Analogue Pocket](https://
 | Spider-Man: The Videogame | US, Rev A | `spidmanu` | `spidman` |
 | Spider-Man: The Videogame | Japan | `spidmanj` | `spidman` |
 | SegaSonic The Hedgehog | Japan, rev. C | `sonic` | (is the parent) |
+| SegaSonic the Hedgehog (English Restoration), and (English Restoration, SatAM Robotnik) | made from `sonic` (see below) | `sonic` | (is the parent) |
 | SegaSonic The Hedgehog | Japan, prototype | `sonicp` | (its own set) |
 | Alien3: The Gun | World | `alien3` | (is the parent) |
 | Alien3: The Gun | US, Rev A | `alien3u` | `alien3` |
@@ -138,7 +139,7 @@ current (`tools/gen_notices.py --check`), scans the assets for the build machine
 (`tools/privacy_scan.py`; any finding fails the build) and writes `SHA256SUMS`. A plain `cargo build` is for development only.
 After a dependency change, regenerate the notices with `python3 tools/gen_notices.py` and commit them.
 
-Tests (`S32_BUILD_ROMS` = path of the core's `build_roms.py`, the reference implementation, in the version of core 0.4.0 with all
+Tests (`S32_BUILD_ROMS` = path of the core's `build_roms.py`, the reference implementation, in the version of core 0.4.1 with all
 21 sets):
 
 ```
@@ -167,6 +168,18 @@ S32_BUILD_ROMS=/path/to/build_roms.py cargo test -p system32-roms
 The tables of the sets added in 0.4.0 (`src/sets_040.rs`) are generated from `build_roms.py`, never typed by hand:
 `python3 tools/gen_sets.py /path/to/build_roms.py src/sets_040.rs` (add `--check` to confirm the committed file is current).
 
+### SegaSonic the Hedgehog English Restoration (since 0.4.1)
+
+From a complete `sonic` set the plugin also writes `sonic_en_main.bin` and `sonic_enr_main.bin`, the program images of the core's
+two English Restoration entries: the Japanese rev. C program with its unused English dialogue (and, in the second, the Western
+Robotnik graphics) switched on, following the research of Ryou (see Credits). They are restored localization variants, not dumps of
+an official international release. They are made only from the hardware-tested rev. C image, checked against their own SHA-256,
+and written together with the set's other images. The other images of both entries are sonic's, so the original Japanese voice
+audio is retained. No edit touches Sonic, Ray or Mighty, their animations or the gameplay; the second entry shows Robotnik instead
+of Eggman (graphics, and the name in one line). Running the plugin with the complete `sonic` zip adds these two images and keeps
+every verified image already in place (it also builds any other missing image it can from the zips present); on a card holding
+every verified v0.4.0 image, only these two are written.
+
 ### The SegaSonic prototype
 
 `sonicp` is built since 0.2.0 (core 0.2.0 runs it on hardware); its four images are checked against the hardware-tested SHA-256
@@ -176,6 +189,15 @@ recognises the set, says it is not supported, and writes nothing for it (the nat
 ## Support
 
 This plugin, like the Sega System 32 core, is free and open source, and always will be. If you enjoy it and would like to support its development, you can do so on [Ko-fi](https://ko-fi.com/mmnbass). Donations are entirely optional; bug reports and hardware test results are just as welcome.
+
+## Credits
+
+- **SegaSonic the Hedgehog English Restoration:** based on the research of Ryou, published on SUDDEN DESU: "Segasonic the
+  Hedgehog - Debug Tools and So Much More" (2020), https://sudden-desu.net/entry/segasonic-the-hedgehog-stage-select-and-debug-tools/. The article
+  documents the unused English dialogue and Western Robotnik graphics in the Japanese rev. C program ROM and the program-ROM edits
+  that switch them on (its "English Patch" and "Robotnik Patch" MAME cheats). The ROM builder applies those edits to your own rev. C
+  image, with one correction of ours (Ray's caged line). The symbol map of cheviman's SegaSonic decompilation
+  (https://github.com/cheviman/segasonic-port) was consulted to check coverage. Neither project is affiliated with this one.
 
 ## Licence
 

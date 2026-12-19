@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (the version of core 0.4.0, 21 sets, sha256 5be77ee8...). Same sets, parts, layouts,
+//! tool `build_roms.py` (the version of core 0.4.1, 21 sets and the SegaSonic English Restoration variants, sha256 684474c1...). Same sets, parts, layouts,
 //! CRC32 matching, part checks and SHA-256 checks of every finished image, and the same factory EEPROM file of the Alien3 sets. No
 //! ROM data is contained here: only part names, sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
 //!
@@ -20,6 +20,103 @@ pub const INCLUDE_SONICP: bool = true;
 /// Whether the plugin builds the set `id` (every set except a gated one).
 pub fn included(id: &str) -> bool {
     INCLUDE_SONICP || id != "sonicp"
+}
+
+/// An extra image of a set: its main image with byte edits (build_roms.py's GAMES[set]["variants"]), written, checked and replaced
+/// together with the set's four images as `<set>_<kind>.bin`.
+#[derive(Debug)]
+pub struct Variant {
+    pub kind: &'static str,
+    pub title: &'static str,
+    /// (offset in the main image, bytes in hex)
+    pub patches: Vec<(usize, &'static str)>,
+    pub sha256: &'static str,
+}
+
+// SegaSonic The Hedgehog (Japan, rev. C), English restoration: RECONSTRUCTIONS, not dumps of an international release. Rev. C's
+// program ROM holds finished but unused English dialogue graphics and Western ("SatAM") Robotnik graphics; these edits point the
+// game's own tables and code at them. The findings are Ryou's, published on SUDDEN DESU ("Segasonic the Hedgehog - Debug Tools
+// and So Much More", 2020-11-06, https://sudden-desu.net/entry/segasonic-the-hedgehog-stage-select-and-debug-tools/): the edits are the values of
+// the article's "English Patch" and "Robotnik Patch" MAME cheats, applied as MAME applies them to the program region
+// (little-endian), with one correction: Ray's caged line (message box kind 0x1A, record [sprite, palette, width, height] at
+// 0x957EA) gets its width and height at 0x957EE / 0x957F0 like Sonic's and Mighty's (the cheat writes 0x957EF / 0x957F1, which
+// leaves Ray's line unreadable). The main image is MAME's program region (same
+// SHA-256), so the offsets are MAME's. Same tables as build_roms.py (checked by tests/reference.rs).
+const SONIC_EN: [(usize, &str); 8] = [
+    (0x85DF5, "5000"), (0x95762, "589f008830012000"), (0x95772, "909f200a30011800909f200a30011800f89f700a7800"),
+    (0x95792, "289f008830012000"), (0x9579C, "0088"), (0x957A0, "3800489f008830013800"),
+    (0x957BA, "709f008830012000809f008830012000b8a1008830012000789f008830012000709f00883001"),
+    (0x957EA, "289f008830012000289f008830012000"),
+];
+const SONIC_EN_EGGMAN: (usize, &str) = (0x9579A, "309f");
+const SONIC_EN_ROBOTNIK: (usize, &str) = (0x9579A, "409f");
+const SONIC_ROBOTNIK: [(usize, &str); 41] = [
+    (0x0235F, "f0af"), (0x02366, "508b"), (0x12B46, "908b"),
+    (0x12C35, "28b130b138b198b1a0b1a8b1b0b1b8b1c0b1c8b1d0b1d8b1e0b1e8b1f0b1"), (0x14057, "00b0"), (0x1405E, "1092"),
+    (0x1426D, "00b008b010b018b020b028b030b038b040b000b048b050b058b060b068b070b078b080b0"), (0x1BE67, "a52a1700"),
+    (0x1D302, "5898"), (0x1D731, "98af"), (0x1D738, "a012"), (0x1D959, "98af"), (0x1D95D, "a0af"), (0x1D961, "a8af"),
+    (0x1D965, "b0af"), (0x1D969, "b0af"), (0x1DA6E, "0001"), (0x1DA75, "90af"), (0x1DA7C, "9012"), (0x95C18, "5e231700"),
+    (0x96197, "88b0"), (0x9619E, "700b"), (0x961B1, "b3"), (0x9624C, "88b0"), (0x96253, "700b"), (0x96266, "b3"),
+    (0x9635E, "88b0"), (0x96367, "700b"), (0x9637A, "b3"), (0x963D0, "88b0"), (0x963DD, "c0b0"), (0x9649A, "88b0"),
+    (0x964A4, "700b"), (0x96C21, "f0b0800b"), (0x96C2D, "f8b0800b"), (0x96C39, "00b1800b"), (0x96C45, "08b1800b"),
+    (0x96C51, "10b1800b"), (0x96C5D, "18b1800b"), (0x96C69, "20b1800b"), (0x96CB1, "d09f"),
+];
+
+/// The extra images of set `id` (build_roms.py's GAMES[id]["variants"], same order).
+pub fn variants(id: &str) -> Vec<Variant> {
+    if id != "sonic" {
+        return Vec::new();
+    }
+    let en = |line: (usize, &'static str)| SONIC_EN.iter().copied().chain([line]).collect::<Vec<_>>();
+    vec![
+        Variant {
+            kind: "en_main",
+            title: "SegaSonic the Hedgehog (English Restoration)",
+            patches: en(SONIC_EN_EGGMAN),
+            sha256: "ac8dad206f08bcadf39f40305d00e444561ba4a4a8972b9c3d3b36fd55677c56",
+        },
+        Variant {
+            kind: "enr_main",
+            title: "SegaSonic the Hedgehog (English Restoration, SatAM Robotnik)",
+            patches: en(SONIC_EN_ROBOTNIK).into_iter().chain(SONIC_ROBOTNIK).collect(),
+            sha256: "722008c99f7054a70688d1d5e29a1ca9a943dcf0b731f80bc2526ca1ec8d48da",
+        },
+    ]
+}
+
+/// build_roms.py's GAMES[id]["protected"]: the main-image bytes no edit may touch (SegaSonic: the stage order table the core's
+/// level-load responder reads).
+pub fn protected(id: &str) -> Option<(usize, usize)> {
+    (id == "sonic").then_some((0x2638, 0x2678))
+}
+
+/// build_roms.py's patch_main(): `main` (which must have the set's tested SHA-256 `main_sha`) with `patches` applied. Refused: an
+/// empty patch, one past the end, two that overlap, or one in the protected window.
+pub fn patch_main(id: &str, main_sha: Option<&str>, main: &[u8], patches: &[(usize, &str)]) -> Result<Vec<u8>, String> {
+    if main_sha != Some(sha256_hex(main).as_str()) {
+        return Err("the main image it is made from is not the tested one".into());
+    }
+    let mut b = main.to_vec();
+    let mut seen = HashSet::new();
+    let (lo, hi) = protected(id).unwrap_or((0, 0));
+    for &(off, hx) in patches {
+        let data = hex(hx).ok_or_else(|| format!("patch at {off:#x}: not hex"))?;
+        let end = off.checked_add(data.len()).filter(|&e| e <= b.len());
+        let span: Vec<usize> = end.map(|e| (off..e).collect()).unwrap_or_default();
+        if data.is_empty() || end.is_none() || span.iter().any(|a| seen.contains(a) || (lo..hi).contains(a)) {
+            return Err(format!("patch at {off:#x}: empty, out of range, overlapping another or in the protected window"));
+        }
+        seen.extend(span);
+        b[off..off + data.len()].copy_from_slice(&data);
+    }
+    Ok(b)
+}
+
+fn hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// One step of an image layout, as in build_roms.py: a whole part; MRA-style interleaving of parts into words of `width` bits (in a
@@ -604,7 +701,7 @@ pub fn assemble(img: &Image, found: &HashMap<u32, Found>) -> Result<Vec<u8>, Str
 }
 
 pub struct Built {
-    /// (file name, bytes, expected sha256), in ORDER; None if anything is missing or wrong. The expected SHA-256 is the
+    /// (file name, bytes, expected sha256), in ORDER, then the set's variants(); None if anything is missing or wrong. The expected SHA-256 is the
     /// hardware-tested one, or for an untested set the SHA-256 of the image just built (which every write is then checked against).
     pub images: Option<Vec<(String, Vec<u8>, String)>>,
     pub missing: Vec<String>,
@@ -648,6 +745,19 @@ pub fn build(g: &Game, found: &HashMap<u32, Found>) -> Built {
         }
         imgs.push((format!("{}_{}.bin", g.id, img.kind), b, sha));
     }
+    if wrong.is_empty() {
+        let main_sha = g.images.iter().find(|i| i.kind == "main").and_then(|i| i.sha256);
+        for v in variants(g.id) {
+            match patch_main(g.id, main_sha, &imgs[0].1, &v.patches) {
+                Ok(b) if sha256_hex(&b) == v.sha256 => imgs.push((format!("{}_{}.bin", g.id, v.kind), b, v.sha256.to_string())),
+                Ok(b) => wrong.push(format!(
+                    "  {}_{}.bin ({}): the finished image does not match the expected image (sha256 {})",
+                    g.id, v.kind, v.title, sha256_hex(&b)
+                )),
+                Err(e) => wrong.push(format!("  {}_{}.bin ({}): {e}", g.id, v.kind, v.title)),
+            }
+        }
+    }
     Built { images: if wrong.is_empty() { Some(imgs) } else { None }, missing, wrong, have }
 }
 
@@ -673,12 +783,18 @@ pub fn state(dir: &Path, name: &str, sha: &str) -> io::Result<State> {
     }
 }
 
-/// All file names this builder may ever write (the four images of every included set and the factory EEPROM file of each set that
-/// has one), and their temporary names.
+/// All file names this builder may ever write (the four images of every included set, its variant images and the factory EEPROM
+/// file of each set that has one), and their temporary names.
 pub fn output_names() -> Vec<String> {
     games()
         .iter()
-        .flat_map(|g| ORDER.iter().map(move |k| format!("{}_{k}.bin", g.id)).chain(g.eeprom.map(|_| eeprom_name(g.id))))
+        .flat_map(|g| {
+            ORDER
+                .iter()
+                .map(move |k| format!("{}_{k}.bin", g.id))
+                .chain(variants(g.id).into_iter().map(move |v| format!("{}_{}.bin", g.id, v.kind)))
+                .chain(g.eeprom.map(|_| eeprom_name(g.id)))
+        })
         .collect()
 }
 
@@ -783,8 +899,20 @@ pub fn write_game(dir: &Path, images: &[(String, Vec<u8>, String)], replace: boo
             return Err(WriteError::Crashed);
         }
         let t = dir.join(tmp_name(name));
+        // a regular leftover temporary file of ours is replaced; anything else at that name (a link, a folder) is left alone and the
+        // write fails: the temporary file is created exclusively, so it never follows a link out of the folder
+        if fs::symlink_metadata(&t).map(|m| m.file_type().is_file()).unwrap_or(false) {
+            let _ = fs::remove_file(&t);
+        }
+        let f = fs::OpenOptions::new().write(true).create_new(true).open(&t);
+        let mut f = match f {
+            Ok(f) => f,
+            Err(e) => {
+                cleanup(&temps);
+                return Err(WriteError::Failed { message: format!("{}: {e}", tmp_name(name)), written: vec![] });
+            }
+        };
         let res = (|| -> io::Result<()> {
-            let mut f = fs::File::create(&t)?;
             f.write_all(data)?;
             f.sync_all()?;
             drop(f);

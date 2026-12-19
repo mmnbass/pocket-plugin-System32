@@ -120,13 +120,25 @@ impl Ctx {
         Run { log, messages, urls, secs }
     }
 
-    /// Names (of `names`) that are absent or differ from the hardware-tested image.
+    /// Names (of `names`) that are absent, have no expected image in the config, or differ from it (two absences never match).
     fn not_ref(&self, dir: &Path, names: &[&str]) -> Vec<String> {
-        names.iter().filter(|n| fs::read(dir.join(n)).ok().as_ref() != self.refs.get(**n)).map(|n| n.to_string()).collect()
+        names
+            .iter()
+            .filter(|n| match (fs::read(dir.join(n)), self.refs.get(**n)) {
+                (Ok(a), Some(r)) => &a != r,
+                _ => true,
+            })
+            .map(|n| n.to_string())
+            .collect()
     }
 
     /// build_roms.py on the same zips: its outputs must equal the plugin's byte for byte.
     fn python_same(&self, zips: &[PathBuf], plugin_dir: &Path, names: &[&str]) -> Result<(), String> {
+        self.python_same_absent(zips, plugin_dir, names, &[])
+    }
+
+    /// as python_same, and every name of `absent` written by neither build_roms.py nor the plugin
+    fn python_same_absent(&self, zips: &[PathBuf], plugin_dir: &Path, names: &[&str], absent: &[&str]) -> Result<(), String> {
         let out = self.work.join("py-out");
         let _ = fs::remove_dir_all(&out);
         let r = Command::new("python3").arg("-I").arg(self.cfg["build_roms"].as_str().unwrap()).arg("--out").arg(&out).args(zips).output().unwrap();
@@ -134,8 +146,17 @@ impl Ctx {
             return Err(String::from_utf8_lossy(&r.stdout).to_string());
         }
         for n in names {
-            if fs::read(out.join(n)).ok() != fs::read(plugin_dir.join(n)).ok() {
-                return Err(format!("{n} differs from build_roms.py's output"));
+            // both files must exist: two missing files are not "the same"
+            match (fs::read(out.join(n)), fs::read(plugin_dir.join(n))) {
+                (Ok(a), Ok(b)) if a == b => {}
+                (Err(_), _) => return Err(format!("{n}: build_roms.py wrote no such file")),
+                (_, Err(_)) => return Err(format!("{n}: the plugin wrote no such file")),
+                _ => return Err(format!("{n} differs from build_roms.py's output")),
+            }
+        }
+        for n in absent {
+            if out.join(n).exists() || plugin_dir.join(n).exists() {
+                return Err(format!("{n}: written, expected absent from both"));
             }
         }
         let _ = fs::remove_dir_all(&out);
@@ -227,9 +248,19 @@ fn names_of(sets: &[&str]) -> Vec<String> {
     sets.iter()
         .flat_map(|s| {
             let e = EEPROM_SETS.contains(s).then(|| format!("{s}_eeprom.bin"));
-            ["main", "tiles", "sprites", "sound"].iter().map(move |k| format!("{s}_{k}.bin")).chain(e)
+            let v = VARIANT_SETS.iter().filter(move |(p, _)| p == s).flat_map(move |(_, ks)| ks.iter().map(move |k| format!("{s}_{k}.bin")));
+            ["main", "tiles", "sprites", "sound"].iter().map(move |k| format!("{s}_{k}.bin")).chain(e).chain(v)
         })
         .collect()
+}
+
+/// Sets with extra (variant) images, written with the set since 0.4.1: the SegaSonic English Restoration program images.
+const VARIANT_SETS: [(&str, &[&str]); 1] = [("sonic", &["en_main", "enr_main"])];
+
+/// The image names of 0.4.0 (no variant images): what a card upgraded from 0.4.0 holds.
+fn names_040(sets: &[&str]) -> Vec<String> {
+    let v: Vec<String> = VARIANT_SETS.iter().flat_map(|(p, ks)| ks.iter().map(move |k| format!("{p}_{k}.bin"))).collect();
+    names_of(sets).into_iter().filter(|n| !v.contains(n)).collect()
 }
 
 /// Every set of build_roms.py (gated sets included).
@@ -507,7 +538,7 @@ fn main() {
                 && r.log.contains("Done."),
             &r.log,
         );
-        let py = c.python_same(&placed, &d, &a3r);
+        let py = c.python_same_absent(&placed, &d, &a3r[..4], &a3r[4..]);
         c.check("t24: byte-identical to build_roms.py (which writes no EEPROM file either)", py.is_ok(), &py.err().unwrap_or_default());
         // t25: an identical alien3_eeprom.bin with different images: one question, naming the images only; Keep -> nothing written
         let card = c.card("t25");
@@ -644,7 +675,8 @@ fn main() {
         let card = c.card("t26");
         put(&card, &zmap.values().map(|z| z.as_path()).collect::<Vec<_>>());
         let d = card.join(COMMON);
-        let old_names = names_of(&old);
+        // a 0.3.0 card holds the 0.3.0 images only (no variant image); the sets that gained images since (sonic) write just those
+        let old_names = names_040(&old);
         for n in &old_names {
             fs::write(d.join(n), c.refs.get(n).unwrap_or_else(|| panic!("no expected image for {n}"))).unwrap();
         }
@@ -654,21 +686,58 @@ fn main() {
         let t0 = mtimes(&old_names);
         let before = tree(&card);
         let r = c.run(&card, &[]);
-        let new_names = names_of(&new);
+        let gained: Vec<&str> = old.iter().copied().filter(|s| VARIANT_SETS.iter().any(|(p, _)| p == s)).collect();
+        let new_names: Vec<String> = names_of(&included).into_iter().filter(|n| !old_names.contains(n)).collect();
         let nr: Vec<&str> = new_names.iter().map(|n| n.as_str()).collect();
         c.check(
-            &format!("t26: upgrade, {} sets' files present -> untouched (bytes, mtimes), {} new sets written == expected, nothing else changed ({:.1} s)", old.len(), new.len(), r.secs),
+            &format!("t26: upgrade from 0.3.0, {} sets' 0.3.0 images present -> untouched (bytes, mtimes), {} new sets + {} set(s)' new variant images written == expected, nothing else changed ({:.1} s)", old.len(), new.len(), gained.len(), r.secs),
             !choice(&r)
                 && mtimes(&old_names) == t0
                 && old_names.iter().all(|n| before.get(&format!("{COMMON}/{n}")) == fs::read(d.join(n)).ok().as_ref())
                 && c.not_ref(&d, &nr).is_empty()
                 && only_changed(&before, &tree(&card), &nr).is_ok()
-                && r.log.matches("already installed and verified").count() == old.len()
-                && r.log.matches("written and verified").count() == new.len(),
+                && r.log.matches("already installed and verified").count() == old.len() - gained.len()
+                && r.log.matches("written and verified").count() == new.len() + gained.len(),
             &r.log,
         );
     } else {
         println!("SKIP t26: no set added since 0.3.0 among the config's zips");
+    }
+
+    // 27: upgrade from 0.4.0: a card already holding every set's 0.4.0 images (no variant image), saves and settings, every zip
+    // present -> exactly the missing variant images are written (== expected), every other file untouched (bytes, mtimes)
+    if included.contains(&"sonic") {
+        let card = c.card("t27");
+        put(&card, &zmap.values().map(|z| z.as_path()).collect::<Vec<_>>());
+        let d = card.join(COMMON);
+        let old_names = names_040(&included);
+        for n in &old_names {
+            fs::write(d.join(n), c.refs.get(n).unwrap_or_else(|| panic!("no expected image for {n}"))).unwrap();
+        }
+        fs::create_dir_all(card.join("Saves/segas32/mmnbass.System32")).unwrap();
+        fs::write(card.join("Saves/segas32/mmnbass.System32/SegaSonic The Hedgehog (Japan, rev. C).sav"), [0x5Au8; 1164]).unwrap();
+        fs::create_dir_all(card.join("Settings/mmnbass.System32")).unwrap();
+        fs::write(card.join("Settings/mmnbass.System32/settings.json"), b"{\"settings\": 1}").unwrap();
+        let mtimes = |names: &[String]| -> Vec<std::time::SystemTime> { names.iter().map(|n| fs::metadata(d.join(n)).unwrap().modified().unwrap()).collect() };
+        let t0 = mtimes(&old_names);
+        let before = tree(&card);
+        let r = c.run(&card, &[]);
+        let new_names: Vec<String> = names_of(&included).into_iter().filter(|n| !old_names.contains(n)).collect();
+        let nr: Vec<&str> = new_names.iter().map(|n| n.as_str()).collect();
+        c.check(
+            &format!("t27: upgrade from 0.4.0, {} sets' images present -> untouched (bytes, mtimes); only {} written == expected; saves, settings, nothing else changed ({:.1} s)", included.len(), new_names.join(" + "), r.secs),
+            !choice(&r)
+                && nr.len() == 2
+                && mtimes(&old_names) == t0
+                && c.not_ref(&d, &nr).is_empty()
+                && only_changed(&before, &tree(&card), &nr).is_ok()
+                && r.log.matches("already installed and verified").count() == included.len() - 1
+                && r.log.matches("written and verified").count() == 1
+                && r.log.contains("not a dump of an official release"),
+            &r.log,
+        );
+    } else {
+        println!("SKIP t27: no sonic zip in the config");
     }
 
     println!(
