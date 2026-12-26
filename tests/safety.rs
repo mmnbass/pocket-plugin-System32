@@ -717,3 +717,196 @@ fn flow_writes_nothing_of_a_set_whose_variant_fails() {
     assert!(log.contains("NOT built") && log.contains("sonic_en_main.bin"), "{log}");
     assert_eq!(tree(&root), before);
 }
+
+// ---- the regional versions added in 0.5.0 that await ROMs (synthetic parts, no ROM data) ----
+
+/// (clone, parent) of the 0.5.0 regional versions no dump has been available for.
+const AWAITING: [(&str, &str); 11] = [
+    ("jparkj", "jpark"), ("jparkja", "jpark"), ("jparkjc", "jpark"), ("radmu", "radm"), ("radru", "radr"), ("radrj", "radr"),
+    ("slipstrmh", "slipstrm"), ("arabfgtu", "arabfgt"), ("arabfgtj", "arabfgt"), ("orunnersu", "orunners"), ("orunnersj", "orunners"),
+];
+
+fn run_table(root: &Path, all: &[rom::Game]) -> (Option<Pending>, Reply, String) {
+    run_validated(root, all, rom::VALIDATED_CLONES)
+}
+
+fn run_validated(root: &Path, all: &[rom::Game], validated: &[&str]) -> (Option<Pending>, Reply, String) {
+    let mut log = String::new();
+    let (p, r) = flow::start_validated(root, all, validated, Crash::None, &mut |m| {
+        log.push_str(m);
+        log.push('\n')
+    });
+    (p, r, log)
+}
+
+/// While a regional version's parts are missing it is refused cleanly: with only its own parts it is named NOT built with the
+/// missing parts listed, and nothing is written; with only its parent's parts it is not mentioned and none of its files is
+/// written. With both (complete) it is still refused, as not yet validated in this release: named, nothing of it written, its
+/// parent untouched. Validated (here only in this test, as a later release would by adding it to VALIDATED_CLONES) it is built
+/// from the MAME set definition (the untested note), and every image it shares with its parent is byte-identical to the parent's.
+/// The real table, its parents' SHA-256 neutralised (synthetic parts cannot match them).
+#[test]
+fn regional_versions_awaiting_roms_are_refused_until_validated() {
+    for (clone, parent) in AWAITING {
+        let mut all = rom::all_games();
+        for g in all.iter_mut().filter(|g| g.id == parent || g.id == clone) {
+            for i in g.images.iter_mut() {
+                i.sha256 = None;
+            }
+        }
+        let c = all.iter().find(|g| g.id == clone).unwrap();
+        let p = all.iter().find(|g| g.id == parent).unwrap();
+        if rom::VALIDATED_CLONES.contains(&clone) {
+            // validated in this release: tested (its own image SHA-256 pinned, neutralised here), and built when complete
+            assert!(!c.untested, "{clone}");
+            let theirs: Vec<(u32, &str, usize)> = c.parts.iter().copied().filter(|x| !p.parts.iter().any(|q| q.0 == x.0)).collect();
+            let root = fake_card();
+            synthetic_zip(&root.join(COMMON).join(format!("{parent}.zip")), &p.parts, 800);
+            synthetic_zip(&root.join(COMMON).join(format!("{clone}.zip")), &theirs, 700);
+            let (_, _, log) = run_table(&root, &all);
+            assert!(log.contains(&format!("{}: written and verified", c.title)) && !log.contains("not yet validated")
+                && !log.contains(&format!("note: {clone} is built")), "{clone}: {log}");
+            assert!(rom::ORDER.iter().all(|k| root.join(COMMON).join(format!("{clone}_{k}.bin")).exists()), "{clone}");
+            fs::remove_dir_all(&root).unwrap();
+            continue;
+        }
+        assert!(c.untested, "{clone}");
+        // a split clone zip: the clone's parts that its parent does not have (they include every one of its own parts)
+        let own_parts: Vec<(u32, &str, usize)> = c.parts.iter().copied().filter(|x| !p.parts.iter().any(|q| q.0 == x.0)).collect();
+        let theirs: Vec<(u32, &str, usize)> = c.parts.iter().copied().filter(|x| p.parts.iter().any(|q| q.0 == x.0)).collect();
+        assert!(rom::own_parts(c, &all).iter().all(|o| own_parts.iter().any(|x| x.0 == *o)), "{clone}");
+        let files = |id: &str| -> Vec<String> {
+            rom::ORDER.iter().map(|k| format!("{id}_{k}.bin")).chain(all.iter().find(|g| g.id == id).unwrap().eeprom.map(|_| rom::eeprom_name(id))).collect()
+        };
+        // (a) the clone's own parts alone (a split clone zip without its parent)
+        let root = fake_card();
+        synthetic_zip(&root.join(COMMON).join(format!("{clone}.zip")), &own_parts, 700);
+        let before = tree(&root);
+        let (pend, r, log) = run_table(&root, &all);
+        assert!(pend.is_none() && r == Reply::Exit, "{clone}: {log}");
+        assert!(log.contains(&format!("{}: NOT built ({} of {} parts found", c.title, own_parts.len(), c.parts.len())), "{clone}: {log}");
+        assert!(theirs.iter().all(|x| log.contains(x.1)), "{clone}: every missing part listed: {log}");
+        assert!(!log.contains(&format!("{}:", p.title)) && !log.contains("written and verified"), "{clone}: {log}");
+        assert_eq!(tree(&root), before, "{clone}: nothing written");
+        // (b) the parent's parts alone: the parent is built, the clone is not mentioned and none of its files written; a parent not
+        // yet validated itself (Jurassic Park) is refused with the game's note and nothing is written
+        let root = fake_card();
+        synthetic_zip(&root.join(COMMON).join(format!("{parent}.zip")), &p.parts, 800);
+        let before_b = tree(&root);
+        let (_, _, log) = run_table(&root, &all);
+        let parent_gated = rom::GATED_GAMES.contains(&parent);
+        if parent_gated {
+            assert!(log.contains(&game_note(p)) && !log.contains("written and verified") && !log.contains(c.title), "{clone}: {log}");
+            assert_eq!(tree(&root), before_b, "{clone}: {parent} (not yet validated) written");
+        } else {
+            assert!(log.contains(&format!("{}: written and verified", p.title)) && !log.contains(c.title), "{clone}: {log}");
+        }
+        assert!(files(clone).iter().all(|n| !root.join(COMMON).join(n).exists()), "{clone}");
+        // (c) both, complete: not yet validated -> named, nothing of the clone written, the parent's files untouched
+        synthetic_zip(&root.join(COMMON).join(format!("{clone}.zip")), &own_parts, 700);
+        let before = tree(&root);
+        let (pend, r, log) = run_table(&root, &all);
+        assert!(pend.is_none() && r == Reply::Exit, "{clone}: {log}");
+        assert!(log.contains(&format!(
+            "{}: all {} parts found, but this regional version is not yet validated in this release: nothing written for it",
+            c.title,
+            c.parts.len()
+        )), "{clone}: {log}");
+        assert!(!log.contains(&format!("{}: written", c.title)) && !log.contains(&format!("note: {clone} is built")), "{clone}: {log}");
+        assert!(!parent_gated || log.contains(&game_note(p)), "{clone}: its parent {parent} refused too: {log}");
+        assert_eq!(tree(&root), before, "{clone}: nothing written");
+        // (d) validated (test only): the clone is built from the set definition, with the note; the images it shares with its
+        // parent are the parent's (a parent not yet validated itself is enabled too, here, so its images exist to compare)
+        let enabled: Vec<&str> = if parent_gated { vec![clone, parent] } else { vec![clone] };
+        let (_, _, log) = run_validated(&root, &all, &enabled);
+        assert!(log.contains(&format!("{}: written and verified", c.title)), "{clone}: {log}");
+        assert!(log.contains(&format!("note: {clone} is built from the MAME set definition")), "{clone}: {log}");
+        let d = root.join(COMMON);
+        for (ci, pi) in c.images.iter().zip(&p.images) {
+            let same = fs::read(d.join(format!("{clone}_{}.bin", ci.kind))).unwrap() == fs::read(d.join(format!("{parent}_{}.bin", pi.kind))).unwrap();
+            assert_eq!(same, ci.steps == pi.steps, "{clone} {}: shared with the parent exactly when its layout is", ci.kind);
+            assert_eq!(ci.sha256.is_none() && ci.steps != pi.steps, ci.steps != pi.steps, "{clone} {}", ci.kind);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+    // the real table: a clone's images built from the same parts as its parent's carry the parent's tested SHA-256
+    let all = rom::all_games();
+    for (clone, parent) in AWAITING {
+        let c = all.iter().find(|g| g.id == clone).unwrap();
+        let p = all.iter().find(|g| g.id == parent).unwrap();
+        for (ci, pi) in c.images.iter().zip(&p.images) {
+            if ci.steps == pi.steps {
+                assert!(ci.sha256.is_some() && ci.sha256 == pi.sha256, "{clone} {}", ci.kind);
+            } else {
+                // its own images: no SHA-256 until validated; a validated clone pins its tested one (not the parent's)
+                assert_eq!(ci.sha256.is_some(), rom::VALIDATED_CLONES.contains(&clone), "{clone} {}", ci.kind);
+                assert!(ci.sha256 != pi.sha256, "{clone} {}", ci.kind);
+            }
+        }
+        assert_eq!(c.eeprom, p.eeprom, "{clone}: the parent's factory EEPROM");
+    }
+}
+
+/// The note for a complete game not yet validated in this release (Jurassic Park).
+fn game_note(g: &rom::Game) -> String {
+    format!(
+        "{}: all {} parts found, but this game is not yet validated in this release: nothing written for it (MAME set {}); it is coming in a later release",
+        g.title,
+        g.parts.len(),
+        g.sets
+    )
+}
+
+/// Jurassic Park is validated in this release (no game is gated): complete, alone, it is built with no refusal note; next to another
+/// complete set both are built. The real table, the SHA-256 of the sets involved neutralised (synthetic parts cannot match them).
+#[test]
+fn jurassic_park_is_built() {
+    assert!(rom::GATED_GAMES.is_empty());
+    let mut all = rom::all_games();
+    for g in all.iter_mut().filter(|g| g.id == "jpark" || g.id == "radm") {
+        for i in g.images.iter_mut() {
+            i.sha256 = None;
+        }
+    }
+    let jp = all.iter().find(|g| g.id == "jpark").unwrap();
+    let rm = all.iter().find(|g| g.id == "radm").unwrap();
+    assert!(!jp.untested && rom::validated_in("jpark", rom::VALIDATED_CLONES));
+    let note = game_note(jp);
+    let (jtitle, jparts, rtitle, rparts) = (jp.title, jp.parts.clone(), rm.title, rm.parts.clone());
+    let jfiles: Vec<String> = rom::ORDER.iter().map(|k| format!("jpark_{k}.bin")).collect();
+    // (a) alone, complete: built, no refusal note
+    let root = fake_card();
+    synthetic_zip(&root.join(COMMON).join("jpark.zip"), &jparts, 1100);
+    let (_, _, log) = run_table(&root, &all);
+    assert!(log.contains(&format!("{}: written and verified", jtitle)) && !log.contains(&note) && !log.contains("not yet validated"), "{log}");
+    assert!(jfiles.iter().all(|n| root.join(COMMON).join(n).exists()), "jpark: built");
+    fs::remove_dir_all(&root).unwrap();
+    // (b) next to another complete set: both built
+    let root = fake_card();
+    synthetic_zip(&root.join(COMMON).join("jpark.zip"), &jparts, 1100);
+    synthetic_zip(&root.join(COMMON).join("radm.zip"), &rparts, 1200);
+    let (_, _, log) = run_table(&root, &all);
+    assert!(log.contains(&format!("{}: written and verified", jtitle)) && log.contains(&format!("{}: written and verified", rtitle)), "{log}");
+    assert!(jfiles.iter().all(|n| root.join(COMMON).join(n).exists()), "jpark: built next to radm");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Rad Mobile / Rad Rally without their factory EEPROM dump: a note in their own words (not Alien3's gun text), no file, no failure.
+#[test]
+fn rad_eeprom_absent_is_a_note_in_its_own_words() {
+    for id in ["radm", "radr"] {
+        let mut all = rom::all_games();
+        let g = all.iter_mut().find(|g| g.id == id).unwrap();
+        for i in g.images.iter_mut() {
+            i.sha256 = None;
+        }
+        let parts = g.parts.clone();
+        let root = fake_card();
+        synthetic_zip(&root.join(COMMON).join(format!("{id}.zip")), &parts, 900);
+        let (pend, r, log) = run_table(&root, &all);
+        assert!(pend.is_none() && r == Reply::Exit, "{log}");
+        assert!(log.contains(&format!("{id}_eeprom.bin not written: a new installation then starts like a board with an erased EEPROM (check the settings in the operator menu)")), "{log}");
+        assert!(!log.contains("GUN ADJUSTMENT") && !log.contains("FAILED") && log.contains("Done."), "{log}");
+        assert!(!root.join(COMMON).join(rom::eeprom_name(id)).exists());
+    }
+}

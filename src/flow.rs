@@ -59,9 +59,13 @@ fn help() -> String {
         "How to use: copy your MAME ROM set zips into {COMMON} on the SD card (Golden Axe: The Revenge of Death Adder: ga2, ga2u or \
          ga2j; Spider-Man: The Videogame: spidman, spidmanu or spidmanj; SegaSonic The Hedgehog: sonic or sonicp; Alien3: The Gun: \
          alien3, alien3u or alien3j; Super Visual Football / Soccer: svf, svfo or svs; The J.League 1994: jleague or jleagueo; Dark \
-         Edge: darkedge or darkedgej; Burning Rival: brival or brivalj; Dragon Ball Z: V.R. V.S.: dbzvrvs; a split regional set also \
-         needs its parent zip, ga2.zip, spidman.zip, alien3.zip, svf.zip, darkedge.zip or brival.zip; merged and non-merged sets work \
-         too), then run this plugin again. ROMs are not included with the core or this plugin."
+         Edge: darkedge or darkedgej; Burning Rival: brival or brivalj; Dragon Ball Z: V.R. V.S.: dbzvrvs; Holosseum: holo; Rad \
+         Mobile: radm or radmu; Rad Rally: radr, radru or radrj; Slip Stream: slipstrm or slipstrmh; Arabian Fight: arabfgt, \
+         arabfgtu or arabfgtj; OutRunners: orunners, orunnersu or orunnersj; Jurassic Park: jpark, jparkj, jparkja or jparkjc; a \
+         split regional set also needs its parent zip, ga2.zip, spidman.zip, alien3.zip, svf.zip, darkedge.zip, brival.zip, \
+         radm.zip, radr.zip, slipstrm.zip, arabfgt.zip, orunners.zip or jpark.zip; merged and non-merged sets work too), then run \
+         this plugin again. ROMs are not included \
+         with the core or this plugin."
     )
 }
 
@@ -72,9 +76,11 @@ fn eeprom_plan(g: &Game, found: &HashMap<u32, Found>) -> Eeprom {
     let file = rom::eeprom_name(g.id);
     match found.get(&crc) {
         None => Eeprom::NotFound(format!(
-            "  note: {}: the set's factory EEPROM ({name}, CRC32 {crc:08x}) was not found, {file} not written: a new installation \
-             then starts like a board with an erased EEPROM (calibrate the guns in the operator menu's GUN ADJUSTMENT)",
-            g.id
+            "  note: {}: the set's factory EEPROM ({name}, CRC32 {crc:08x}) was not found, {file} not written: {}",
+            g.id,
+            rom::eeprom_missing(g.id).unwrap_or(
+                "a new installation then starts like a board with an erased EEPROM (calibrate the guns in the operator menu's GUN ADJUSTMENT)"
+            )
         )),
         Some(f) => match rom::eeprom_image(&f.data, &f.source, &file, sha) {
             Ok(img) => Eeprom::Ready(file, img, sha.to_string()),
@@ -146,6 +152,11 @@ pub fn start(root: &Path, crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pe
 
 /// start() with a given table (the whole table, gated sets included; the native tests also pass synthetic sets).
 pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pending>, Reply) {
+    start_validated(root, all, rom::VALIDATED_CLONES, crash, out)
+}
+
+/// start_with() with a given list of validated regional versions (the native tests also enable one, which the plugin never does).
+pub fn start_validated(root: &Path, all: &[Game], validated: &[&str], crash: Crash, out: &mut dyn FnMut(&str)) -> (Option<Pending>, Reply) {
     out(&format!("Sega System 32 ROMs {VERSION}: builds the ROM images of the Sega System 32 core (mmnbass.System32) from your own MAME ROM sets."));
     let dir = root.join(COMMON);
     // every component below the card's root (Assets, segas32, common) must be a real folder, never a link: the plugin writes only
@@ -182,6 +193,8 @@ pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&
         all.iter().flat_map(|g| g.parts.iter().map(|p| p.0).chain(g.eeprom.map(|e| e.0))).collect();
     let found = rom::scan(&dir, &zips, &wanted, &mut |w| out(&w));
     let (mut built_any, mut seen_any, mut pending) = (false, false, Vec::new());
+    // as build_roms.py: incomplete sets are reported after the loop, once the sets complete (and validated) here are known
+    let (mut incomplete, mut complete): (Vec<(&Game, rom::Built)>, Vec<&Game>) = (Vec::new(), Vec::new());
     for g in all {
         let own_found = rom::own_parts(g, all).iter().any(|c| found.contains_key(c));
         if !rom::included(g.id) {
@@ -191,28 +204,41 @@ pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&
             }
             continue;
         }
-        let b = rom::build(g, &found);
-        let Some(images) = b.images else {
+        let mut b = rom::build(g, &found);
+        let Some(images) = b.images.take() else {
             // as build_roms.py: a set none of whose own parts was supplied (at most parts it shares) is skipped quietly
             if own_found {
                 seen_any = true;
-                out(&format!("{}: NOT built ({} of {} parts found; MAME set {})", g.title, b.have, g.parts.len(), g.sets));
-                if !b.missing.is_empty() {
-                    out(&format!(" missing parts:\n{}", b.missing.join("\n")));
-                }
-                if !b.wrong.is_empty() {
-                    out(&format!(" wrong parts:\n{}", b.wrong.join("\n")));
-                }
+                incomplete.push((g, b));
             }
             continue;
         };
         seen_any = true;
+        if !rom::validated_in(g.id, validated) && rom::GATED_GAMES.contains(&g.id) {
+            out(&format!(
+                "{}: all {} parts found, but this game is not yet validated in this release: nothing written for it (MAME set {}); it is coming in a later release",
+                g.title,
+                g.parts.len(),
+                g.sets
+            ));
+            continue;
+        }
+        if !rom::validated_in(g.id, validated) {
+            out(&format!(
+                "{}: all {} parts found, but this regional version is not yet validated in this release: nothing written for it (MAME set {})",
+                g.title,
+                g.parts.len(),
+                g.sets
+            ));
+            continue;
+        }
         if g.untested {
             out(&format!(
                 "  note: {} is built from the MAME set definition; its main image has no hardware-tested SHA-256 yet (sha256 {})",
                 g.id, images[0].2
             ));
         }
+        complete.push(g);
         let eeprom = eeprom_plan(g, &found);
         let states: Result<Vec<State>, String> =
             images.iter().map(|(n, _, s)| rom::state(&dir, n, s).map_err(|e| format!("{n}: {e}"))).collect();
@@ -248,6 +274,31 @@ pub fn start_with(root: &Path, all: &[Game], crash: Crash, out: &mut dyn FnMut(&
             if let Some(e) = eeprom_step(&dir, g.title, eeprom, false, out) {
                 pending.push(PendingGame { title: g.title.to_string(), images: None, eeprom: e });
             }
+        }
+    }
+    for (g, b) in &incomplete {
+        let given: Vec<u32> = g.parts.iter().map(|p| p.0).filter(|c| found.contains_key(c)).collect();
+        let cover: Vec<&str> =
+            complete.iter().filter(|o| given.iter().any(|c| o.parts.iter().any(|p| p.0 == *c))).map(|o| o.title).collect();
+        if b.wrong.is_empty() && given.iter().all(|c| complete.iter().any(|o| o.parts.iter().any(|p| p.0 == *c))) {
+            // every part given for this set belongs to a set that is complete here (jparkjc's zip holds jparkj's program EPROM: the
+            // same program): information, not a failure
+            out(&format!(
+                "  note: {} (MAME set {}) not built: the {} of its {} parts found are those of {}, built from the same files",
+                g.title,
+                g.sets,
+                b.have,
+                g.parts.len(),
+                cover.join(", ")
+            ));
+            continue;
+        }
+        out(&format!("{}: NOT built ({} of {} parts found; MAME set {})", g.title, b.have, g.parts.len(), g.sets));
+        if !b.missing.is_empty() {
+            out(&format!(" missing parts:\n{}", b.missing.join("\n")));
+        }
+        if !b.wrong.is_empty() {
+            out(&format!(" wrong parts:\n{}", b.wrong.join("\n")));
         }
     }
     if !pending.is_empty() {

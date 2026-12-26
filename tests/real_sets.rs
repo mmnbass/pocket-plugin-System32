@@ -11,14 +11,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn python(zips: &[PathBuf], work: &Path) -> (PathBuf, Vec<String>) {
+/// The lines in which a tool names a complete set it refuses as not yet validated in this release.
+fn refusals(log: &str) -> Vec<String> {
+    let mut v: Vec<String> = log.lines().filter(|l| l.contains("not yet validated in this release")).map(|l| l.to_string()).collect();
+    v.sort();
+    v
+}
+
+/// build_roms.py on the zips: (output folder, files written, its refusal lines). Exit status 0, or 1 when every complete set it was
+/// given is one it refuses as not yet validated (then it writes nothing).
+fn python(zips: &[PathBuf], work: &Path) -> (PathBuf, Vec<String>, Vec<String>) {
     let out = work.join("py-out");
     let _ = fs::remove_dir_all(&out);
     let r = Command::new("python3").arg("-I").arg(common::build_roms_py()).arg("--out").arg(&out).args(zips).output().unwrap();
-    assert!(r.status.success(), "build_roms.py: {}", String::from_utf8_lossy(&r.stdout));
-    let mut names: Vec<String> = fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let log = String::from_utf8_lossy(&r.stdout).to_string();
+    let refused = refusals(&log);
+    let only_refused = r.status.code() == Some(1) && !refused.is_empty() && !out.exists() && !log.contains("NOT built");
+    assert!(r.status.success() || only_refused, "build_roms.py: {log}");
+    let mut names: Vec<String> =
+        if out.exists() { fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect() } else { vec![] };
     names.sort();
-    (out, names)
+    (out, names, refused)
 }
 
 #[test]
@@ -41,7 +54,7 @@ fn real_sets_byte_identical_to_build_roms_py() {
         zips.iter().filter(|(k, _)| !groups.iter().any(|g| g.1.contains(k))).map(|(k, p)| (k.clone(), vec![p.clone()])).collect();
     cases.extend(groups.iter().map(|(t, ks)| (t.replace('+', "-"), ks.iter().map(|k| path(k)).collect())));
     cases.push(("all".into(), zips.iter().map(|z| z.1.clone()).collect()));
-    let (mut checked, mut eeproms) = (0, 0);
+    let (mut checked, mut eeproms, mut refused) = (0, 0, 0);
     for (tag, zs) in cases {
         let work = common::workdir(&format!("real-{tag}"));
         let card = work.join("card");
@@ -56,7 +69,11 @@ fn real_sets_byte_identical_to_build_roms_py() {
             log.push('\n')
         });
         assert!(pending.is_none(), "{tag}: asked a question on an empty card\n{log}");
-        let (py, py_names) = python(&zs, &work);
+        let (py, py_names, py_refused) = python(&zs, &work);
+        // the sets build_roms.py refuses as not yet validated (Jurassic Park, regional versions) are refused by the plugin in the
+        // same words, and nothing of them is written by either
+        assert_eq!(refusals(&log), py_refused, "{tag}: the plugin's refusals differ from build_roms.py's\n{log}");
+        refused += py_refused.len();
         let want: Vec<String> = py_names.iter().filter(|n| rom::included(n.rsplit_once('_').unwrap().0)).cloned().collect();
         let mut got: Vec<String> = fs::read_dir(&c)
             .unwrap()
@@ -65,7 +82,7 @@ fn real_sets_byte_identical_to_build_roms_py() {
             .collect();
         got.sort();
         assert_eq!(got, want, "{tag}: the plugin wrote other files than build_roms.py (gated sets excluded)\n{log}");
-        assert!(!py_names.is_empty(), "{tag}: build_roms.py built nothing");
+        assert!(!py_names.is_empty() || !py_refused.is_empty(), "{tag}: build_roms.py built and refused nothing");
         for n in &want {
             let b = fs::read(c.join(n)).unwrap();
             assert!(b == fs::read(py.join(n)).unwrap(), "{tag}: {n} differs from build_roms.py's");
@@ -79,5 +96,5 @@ fn real_sets_byte_identical_to_build_roms_py() {
         }
         fs::remove_dir_all(&work).unwrap();
     }
-    eprintln!("real_sets: {checked} files ({eeproms} of them factory EEPROM files) byte-identical to build_roms.py and to the expected images");
+    eprintln!("real_sets: {checked} files ({eeproms} of them factory EEPROM files) byte-identical to build_roms.py and to the expected images; {refused} refusal(s) (not yet validated) identical to build_roms.py's");
 }

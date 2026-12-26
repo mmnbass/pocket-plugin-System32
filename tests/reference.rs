@@ -12,15 +12,17 @@ spec = importlib.util.spec_from_file_location("b", sys.argv[1]); b = importlib.u
 def step(st):
     if st[0] == "part": return ["part", st[1]]
     if st[0] == "fill": return ["fill", st[1], st[2]]
+    if st[0] == "v25": return ["v25", st[1]]
     assert st[0] == "inter", st
     return ["inter", st[1], [[c, m] for c, m in st[2]]]
-print(json.dumps({"order": list(b.ORDER), "games": [
+print(json.dumps({"order": list(b.ORDER), "gated": list(b.GATED_CLONES), "gated_games": list(b.GATED_GAMES), "validated": sorted(b.VALIDATED_CLONES), "games": [
     {"id": gid, "title": g["title"], "sets": g["sets"], "untested": bool(g.get("untested", False)),
      "parts": [[c, n, s] for c, (n, s) in g["parts"].items()],
      "eeprom": list(g["eeprom"]) if "eeprom" in g else None,
      "images": [[k, [step(st) for st in g["images"][k][0]], g["images"][k][1], g["images"][k][2]] for k in b.ORDER],
      "variants": [[k, t, [[o, h] for o, h in p], s] for k, (t, p, s) in g.get("variants", {}).items()],
-     "protected": list(g["protected"]) if "protected" in g else None}
+     "protected": list(g["protected"]) if "protected" in g else None,
+     "own": list(g["own"]) if "own" in g else None, "eeprom_missing": g.get("eeprom_missing")}
     for gid, g in b.GAMES.items()]}))
 "#;
 
@@ -29,14 +31,19 @@ fn rust_tables() -> Value {
         Step::Part(c) => json!(["part", c]),
         Step::Inter(w, m) => json!(["inter", w, m.iter().map(|(c, m)| json!([c, m])).collect::<Vec<_>>()]),
         Step::Fill(n, v) => json!(["fill", n, v]),
+        Step::V25(c) => json!(["v25", c]),
     };
-    json!({"order": rom::ORDER, "games": rom::all_games().iter().map(|g| json!({
+    let mut validated = rom::VALIDATED_CLONES.to_vec();
+    validated.sort();
+    json!({"order": rom::ORDER, "gated": rom::GATED_CLONES, "gated_games": rom::GATED_GAMES, "validated": validated, "games": rom::all_games().iter().map(|g| json!({
         "id": g.id, "title": g.title, "sets": g.sets, "untested": g.untested,
         "parts": g.parts.iter().map(|(c, n, s)| json!([c, n, s])).collect::<Vec<_>>(),
         "eeprom": g.eeprom.map(|(c, n, s)| json!([c, n, s])),
         "images": g.images.iter().map(|i| json!([i.kind, i.steps.iter().map(step).collect::<Vec<_>>(), i.size, i.sha256])).collect::<Vec<_>>(),
         "variants": rom::variants(g.id).iter().map(|v| json!([v.kind, v.title, v.patches.iter().map(|(o, h)| json!([o, h])).collect::<Vec<_>>(), v.sha256])).collect::<Vec<_>>(),
         "protected": rom::protected(g.id).map(|(a, b)| json!([a, b])),
+        "own": rom::own_override(g.id),
+        "eeprom_missing": rom::eeprom_missing(g.id),
     })).collect::<Vec<_>>()})
 }
 
@@ -98,7 +105,7 @@ fn assembly_byte_identical_to_python_on_random_parts() {
 const PY_OWN: &str = r#"
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("b", sys.argv[1]); b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
-print(json.dumps({game: [c for c in g["parts"] if not any(c in o["parts"] for n, o in b.GAMES.items() if n != game)] for game, g in b.GAMES.items()}))
+print(json.dumps({game: b.own_parts(game) for game in b.GAMES}))
 "#;
 
 #[test]
@@ -113,21 +120,46 @@ fn own_parts_equal_build_roms_py() {
     assert!(all.iter().all(|g| !rom::own_parts(g, &all).is_empty()));
 }
 
+/// The regional versions added in 0.5.0 that no dump has been available for: defined from MAME's data, no SHA-256 for their own
+/// images, every other image checked against the parent's tested SHA-256; refused even when complete until validated.
+/// The regional versions validated in this release (build_roms.py's VALIDATED_CLONES): each pins its own images' SHA-256.
+const VALID: [&str; 11] = ["orunnersu", "orunnersj", "jparkj", "slipstrmh", "arabfgtu", "jparkja", "arabfgtj", "jparkjc", "radmu", "radru", "radrj"];
+const AWAITING_ROMS: [&str; 11] =
+    ["jparkj", "jparkja", "jparkjc", "radmu", "radru", "radrj", "slipstrmh", "arabfgtu", "arabfgtj", "orunnersu", "orunnersj"];
+
+/// The games whose parent set is not yet validated in this release (coming in a later release): refused even when complete.
+const DEFERRED: [&str; 0] = []; // none in this release (Jurassic Park validated for v0.5.0)
+
 #[test]
 fn the_gate_excludes_exactly_the_prototype() {
     let ids: Vec<&str> = rom::games().iter().map(|g| g.id).collect();
     let mut want = vec![
         "ga2u", "spidman", "sonic", "ga2", "ga2j", "spidmanu", "spidmanj", "svf", "svs", "jleague", "jleagueo", "darkedge", "darkedgej",
-        "brival", "brivalj", "dbzvrvs", "svfo", "alien3", "alien3u", "alien3j",
+        "brival", "brivalj", "dbzvrvs", "svfo", "alien3", "alien3u", "alien3j", "holo", "jpark", "jparkj", "jparkja", "jparkjc", "radm",
+        "radmu", "radr", "radru", "radrj", "slipstrm", "slipstrmh", "arabfgt", "arabfgtu", "arabfgtj", "orunners", "orunnersu", "orunnersj",
     ];
     if rom::INCLUDE_SONICP {
         want.insert(3, "sonicp");
     }
     assert_eq!(ids, want);
-    // every included set has a hardware-tested SHA-256 for all four images (the prototype too, since 0.2.0)
+    // the regional versions are exactly the gated ones; those validated in this release (VALID) are written, the others refused
+    assert_eq!(rom::GATED_CLONES, AWAITING_ROMS);
+    assert_eq!(rom::VALIDATED_CLONES, VALID);
+    assert_eq!(rom::GATED_GAMES, DEFERRED);
+    let refused = |id: &str| (AWAITING_ROMS.contains(&id) && !VALID.contains(&id)) || DEFERRED.contains(&id);
+    assert!(ids.iter().all(|id| rom::validated_in(id, rom::VALIDATED_CLONES) != refused(id)));
+    // a deferred game is enabled by the validated list (as a later release would), like a regional version
+    assert!(DEFERRED.iter().all(|id| rom::validated_in(id, &[id])));
+    // every included set has a hardware-tested SHA-256 for all four images (the prototype too, since 0.2.0), except the regional
+    // versions awaiting ROMs: exactly those are untested, and each lacks the SHA-256 of its own images only (main; jparkjc also sound)
     for g in rom::games() {
-        assert!(!g.untested, "{}", g.id);
-        assert!(g.images.iter().all(|i| i.sha256.is_some()), "{}", g.id);
+        let none: Vec<&str> = g.images.iter().filter(|i| i.sha256.is_none()).map(|i| i.kind).collect();
+        if AWAITING_ROMS.contains(&g.id) && !VALID.contains(&g.id) {
+            assert!(g.untested, "{}", g.id);
+            assert_eq!(none, if g.id == "jparkjc" { vec!["main", "sound"] } else { vec!["main"] }, "{}", g.id);
+        } else {
+            assert!(!g.untested && none.is_empty(), "{}", g.id);
+        }
     }
     let names = rom::output_names();
     let eeproms = rom::games().iter().filter(|g| g.eeprom.is_some()).count();
@@ -136,11 +168,31 @@ fn the_gate_excludes_exactly_the_prototype() {
     assert_eq!(names.len(), want.len() * 4 + eeproms + variants);
     assert!(names.contains(&"sonic_en_main.bin".to_string()) && names.contains(&"sonic_enr_main.bin".to_string()));
     assert_eq!(names.iter().any(|n| n.starts_with("sonicp_")), rom::INCLUDE_SONICP);
-    // exactly the three Alien3 sets have a factory EEPROM file, and it is among the names the plugin may write
+    // exactly the Alien3, Rad Mobile and Rad Rally sets have a factory EEPROM file, and it is among the names the plugin may write
     let with: Vec<&str> = rom::all_games().iter().filter(|g| g.eeprom.is_some()).map(|g| g.id).collect();
-    assert_eq!(with, ["alien3", "alien3u", "alien3j"]);
+    assert_eq!(with, ["alien3", "alien3u", "alien3j", "radm", "radmu", "radr", "radru", "radrj"]);
     for id in with {
         assert!(names.contains(&rom::eeprom_name(id)), "{id}");
+    }
+}
+
+/// Arabian Fight's V25 descramble: a permutation of the 64 KiB (each source byte exactly once), the identity on addresses whose
+/// bits it leaves in place, and refused for any other length.
+#[test]
+fn v25_descramble_is_a_permutation_of_64_kib() {
+    let raw: Vec<u8> = (0..0x10000u32).map(|i| (i ^ (i >> 8)) as u8).collect();
+    let idx: Vec<u16> = (0..0x10000u32).map(|i| i as u16).collect();
+    let as_bytes = |v: &[u16], hi: bool| -> Vec<u8> { v.iter().map(|x| if hi { (x >> 8) as u8 } else { *x as u8 }).collect() };
+    let (lo, hi) = (rom::v25_descramble(&as_bytes(&idx, false)).unwrap(), rom::v25_descramble(&as_bytes(&idx, true)).unwrap());
+    let src: Vec<u32> = lo.iter().zip(&hi).map(|(l, h)| (*h as u32) << 8 | *l as u32).collect();
+    let mut seen = src.clone();
+    seen.sort();
+    assert_eq!(seen, (0..0x10000).collect::<Vec<u32>>(), "every source address is read exactly once");
+    // bits 0 and 1 stay in place (the bitswap's last two entries): dst 1 reads src 1, dst 2 reads src 2
+    assert_eq!((src[0], src[1], src[2]), (0, 1, 2));
+    assert_eq!(rom::v25_descramble(&raw).unwrap().len(), 0x10000);
+    for n in [0, 0xFFFF, 0x10001] {
+        assert!(rom::v25_descramble(&vec![0; n]).is_err());
     }
 }
 

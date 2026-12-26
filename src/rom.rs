@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ROM image builder of the Sega System 32 core (mmnbass.System32), ported line for line from the project's reference
-//! tool `build_roms.py` (the version of core 0.4.1, 21 sets and the SegaSonic English Restoration variants, sha256 684474c1...). Same sets, parts, layouts,
-//! CRC32 matching, part checks and SHA-256 checks of every finished image, and the same factory EEPROM file of the Alien3 sets. No
-//! ROM data is contained here: only part names, sizes, CRC32 values and the SHA-256 of the images that were tested on hardware.
+//! tool `build_roms.py` (the version of core 0.5.0: 39 sets, the SegaSonic English Restoration variants, and Arabian Fight's V25
+//! program in its tile image). Same sets, parts, layouts, CRC32 matching, part checks and SHA-256 checks of every finished image, and
+//! the same factory EEPROM files (Alien3, Rad Mobile, Rad Rally). No ROM data is contained here: only part names, sizes, CRC32 values
+//! and the SHA-256 of the images that were tested on hardware.
 //!
 //! Plain `std` only (no plugin API), so the same code runs in the plugin and in the native tests.
 
@@ -20,6 +21,36 @@ pub const INCLUDE_SONICP: bool = true;
 /// Whether the plugin builds the set `id` (every set except a gated one).
 pub fn included(id: &str) -> bool {
     INCLUDE_SONICP || id != "sonicp"
+}
+
+/// build_roms.py's GATED_CLONES: the regional versions of the 0.5.0 games, refused even when complete until each one is validated
+/// (the plugin names a complete one and writes nothing for it; its parts are recognised and missing ones listed as for any set).
+pub const GATED_CLONES: [&str; 11] =
+    ["jparkj", "jparkja", "jparkjc", "radmu", "radru", "radrj", "slipstrmh", "arabfgtu", "arabfgtj", "orunnersu", "orunnersj"];
+
+/// build_roms.py's VALIDATED_CLONES: validating a regional version = one line here (its name) and in build_roms.py, plus the SHA-256
+/// of its tested images pinned in build_roms.py (and regenerated into sets_050.rs).
+pub const VALIDATED_CLONES: &[&str] = &[
+    "orunnersu", // v0.5.0 2026-12-24
+    "orunnersj", // v0.5.0 2026-12-25
+    "jparkj",    // v0.5.0 2026-12-25
+    "slipstrmh", // v0.5.0 2026-12-25
+    "arabfgtu",  // v0.5.0 2026-12-25
+    "jparkja",   // v0.5.0 2026-12-25
+    "arabfgtj",  // v0.5.0 2026-12-25
+    "jparkjc",   // v0.5.0 2026-12-25
+    "radmu",     // v0.5.0 2026-12-25 (factory-EEPROM seat matrix)
+    "radru",     // v0.5.0 2026-12-25 (factory-EEPROM seat matrix)
+    "radrj",     // v0.5.0 2026-12-25 (factory-EEPROM seat matrix)
+];
+
+/// build_roms.py's GATED_GAMES: games whose parent set is not yet validated in this release, refused like a gated regional
+/// version (even when complete); they are coming in a later release. Enabling one = removing it here and in build_roms.py.
+pub const GATED_GAMES: [&str; 0] = []; // none in this release (Jurassic Park validated for v0.5.0)
+
+/// Whether the plugin writes the images of set `id`, given the validated sets (`validated`; normally VALIDATED_CLONES).
+pub fn validated_in(id: &str, validated: &[&str]) -> bool {
+    (!GATED_CLONES.contains(&id) && !GATED_GAMES.contains(&id)) || validated.contains(&id)
 }
 
 /// An extra image of a set: its main image with byte edits (build_roms.py's GAMES[set]["variants"]), written, checked and replaced
@@ -120,13 +151,14 @@ fn hex(s: &str) -> Option<Vec<u8>> {
 }
 
 /// One step of an image layout, as in build_roms.py: a whole part; MRA-style interleaving of parts into words of `width` bits (in a
-/// map, the digit at position i from the RIGHT is the part's byte (digit - 1) that goes to output byte i, 0 = none); or `n` bytes
-/// of one value.
+/// map, the digit at position i from the RIGHT is the part's byte (digit - 1) that goes to output byte i, 0 = none); `n` bytes
+/// of one value; or a 64 KiB part through v25_descramble() (Arabian Fight's V25 program, build_roms.py's step "v25").
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Part(u32),
     Inter(u32, Vec<(u32, &'static str)>),
     Fill(usize, u8),
+    V25(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +230,7 @@ fn clone(p: &Game, id: &'static str, title: &'static str, swap: &[(u32, u32, &'s
                     Step::Part(c) => Step::Part(sub(*c)),
                     Step::Inter(w, m) => Step::Inter(*w, m.iter().map(|&(c, mm)| (sub(c), mm)).collect()),
                     Step::Fill(n, b) => Step::Fill(*n, *b),
+                    Step::V25(c) => Step::V25(sub(*c)),
                 })
                 .collect();
             Image { kind: i.kind, steps, size: i.size, sha256: Some(main_sha) }
@@ -470,11 +503,39 @@ pub fn all_games() -> Vec<Game> {
     let mut v = vec![ga2u, spidman, sonic, sonicp, ga2, ga2j, spidmanu, spidmanj];
     v.extend(sets_040());
     v.extend([alien3, alien3u, alien3j]);
+    v.extend(sets_050());
     v
 }
 
 // The sets added in 0.4.0 (generated from build_roms.py by tools/gen_sets.py).
 include!("sets_040.rs");
+// The sets added in 0.5.0 (generated from build_roms.py by tools/gen_sets.py --group 050).
+include!("sets_050.rs");
+
+/// build_roms.py's GAMES[id]["own"]: the parts that name a set when it is incomplete, for a set none of whose parts is its alone
+/// (jparkj: its program EPROM is jparkjc's too; its own part is the one it does not share with its parent jpark).
+pub fn own_override(id: &str) -> Option<&'static [u32]> {
+    (id == "jparkj").then_some(&[0x1E03DBFE][..])
+}
+
+/// build_roms.py's GAMES[id]["eeprom_missing"]: what the note says when the set's factory EEPROM dump is not found (None: the
+/// Alien3 text, about the guns).
+pub fn eeprom_missing(id: &str) -> Option<&'static str> {
+    matches!(id, "radm" | "radmu" | "radr" | "radru" | "radrj")
+        .then_some("a new installation then starts like a board with an erased EEPROM (check the settings in the operator menu)")
+}
+
+/// build_roms.py's v25_descramble(): Arabian Fight's V25 protection program as the core reads it, MAME segas32.cpp's address
+/// descramble of the 64 KiB ROM, out[dst] = raw[bitswap(dst, 14,11,15,12,13,4,3,7,5,10,2,8,9,6,1,0)]; the opcodes stay encrypted.
+pub fn v25_descramble(raw: &[u8]) -> Result<Vec<u8>, String> {
+    const ORDER: [u32; 16] = [14, 11, 15, 12, 13, 4, 3, 7, 5, 10, 2, 8, 9, 6, 1, 0]; // source bit for destination bits 15 .. 0
+    if raw.len() != 0x10000 {
+        return Err("the V25 program must be 64 KiB".into());
+    }
+    Ok((0..0x10000usize)
+        .map(|d| raw[ORDER.iter().enumerate().fold(0usize, |a, (k, &b)| a | (((d >> b) & 1) << (15 - k)))])
+        .collect())
+}
 
 /// build_roms.py's _alien3(): Alien3: The Gun (MAME segas32.cpp ROM_START alien3 / alien3u / alien3j): two 256 KiB program EPROMs
 /// each loaded twice, the 1 MiB data pair byte-interleaved; sound program loaded four times, then three 1 MiB sample ROMs; tiles /
@@ -551,6 +612,9 @@ pub fn games() -> Vec<Game> {
 /// build_roms.py's "own" parts of a set: those no other set of the whole table (gated sets included) uses. A set none of whose own
 /// parts was supplied is skipped quietly (the user gave at most parts it shares with another set).
 pub fn own_parts(g: &Game, all: &[Game]) -> Vec<u32> {
+    if let Some(o) = own_override(g.id) {
+        return o.to_vec();
+    }
     g.parts
         .iter()
         .map(|p| p.0)
@@ -695,6 +759,7 @@ pub fn assemble(img: &Image, found: &HashMap<u32, Found>) -> Result<Vec<u8>, Str
                 b.extend_from_slice(&interleave(*width, &parts)?);
             }
             Step::Fill(n, v) => b.resize(b.len() + n, *v),
+            Step::V25(c) => b.extend_from_slice(&v25_descramble(&found.get(c).ok_or("missing part")?.data)?),
         }
     }
     Ok(b)
